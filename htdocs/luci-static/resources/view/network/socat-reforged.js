@@ -71,7 +71,8 @@ var STYLE = '\
 .socat-st{white-space:nowrap}\
 .socat-st .conns{opacity:.6;font-size:.85em;margin-left:6px;font-variant-numeric:tabular-nums}\
 .socat-traffic{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}\
-.socat-traffic .socat-rate{min-width:5.2em}\
+.socat-traffic .socat-rate{min-width:5.6em}\
+.socat-traffic .socat-total{opacity:.45;font-size:.85em}\
 .socat-spark{opacity:.6;color:var(--primary-color-medium,#2980b9);overflow:visible}\
 .socat-target{white-space:nowrap;font-variant-numeric:tabular-nums}\
 .socat-target .dp{opacity:.55;font-size:.85em;margin-left:.5em}\
@@ -152,12 +153,22 @@ function ageText(sec) {
 	return Math.floor(sec / 86400) + 'd ' + Math.floor((sec % 86400) / 3600) + 'h';
 }
 
-/* traffic: bytes/s in the largest unit that still reads as a small number */
+/* traffic: bytes/s in the largest unit that still reads as a small number,
+ * with three significant digits -- "1.53 MB/s" says more than "2 MB/s" */
 function humanRate(bps) {
-	if (!(bps > 0)) return '0 B/s';
+	bps = Math.max(0, Number(bps) || 0);
+	if (bps < 1) return '0 B/s';
 	var u = [ 'B/s', 'kB/s', 'MB/s', 'GB/s' ], i = 0;
 	while (bps >= 1000 && i < u.length - 1) { bps /= 1000; i++; }
-	return ((i > 0 && bps < 10) ? bps.toFixed(1) : String(Math.round(bps))) + ' ' + u[i];
+	return bps.toFixed(bps >= 100 ? 0 : (bps >= 10 ? 1 : 2)) + ' ' + u[i];
+}
+
+function humanBytes(n) {
+	n = Math.max(0, Number(n) || 0);
+	if (n < 1000) return Math.round(n) + ' B';
+	var u = [ 'B', 'kB', 'MB', 'GB', 'TB' ], i = 0;
+	while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+	return (n >= 100 ? String(Math.round(n)) : n.toFixed(n >= 10 ? 1 : 2)) + ' ' + u[i];
 }
 
 /* the sampled rates as a 72x18 shape: no axes, no labels, no fill — the
@@ -186,8 +197,12 @@ function fillTraffic(el, t) {
 	while (el.firstChild)
 		el.removeChild(el.firstChild);
 	el.appendChild(E('span', { 'class': 'socat-rate' }, t ? humanRate(t.rate) : '—'));
+	if (t && t.total != null)
+		el.appendChild(E('span', { 'class': 'socat-total' }, humanBytes(t.total)));
 	if (t && t.series && t.series.length > 1)
 		el.appendChild(sparkline(t.series));
+	/* the exact numbers live in the tooltip: the cell has no room for them */
+	el.title = t ? humanRate(t.rate) + ' · ' + String(t.total) + ' B' : '';
 }
 
 function modalNote(btn, text, cls) {
