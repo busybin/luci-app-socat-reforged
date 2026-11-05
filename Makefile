@@ -108,6 +108,7 @@ define Package/luci-app-socat-reforged/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ "$${1:-remove}" = upgrade ] && exit 0
+[ -x /etc/init.d/socat-reforged ] && /etc/init.d/socat-reforged disable >/dev/null 2>&1
 [ -x /etc/socat-boot.sh ] && /etc/socat-boot.sh cleanup >/dev/null 2>&1
 ubus call service delete '{"name":"socat-reforged"}' >/dev/null 2>&1
 exit 0
@@ -117,7 +118,13 @@ define Package/luci-app-socat-reforged/postrm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ "$${1:-remove}" = upgrade ] && exit 0
-rm -rf /etc/socat-reforged-backup /var/run/socat-reforged
+rm -rf /etc/socat-reforged-backup /var/run/socat-reforged /var/run/socat-reforged-update
+rm -f /usr/libexec/socat-reforged-version
+# the internal engine section is ours; user forwards in the same file stay
+if [ -f /etc/config/socat ] && command -v uci >/dev/null 2>&1; then
+	uci -q delete socat.reforged
+	uci commit socat
+fi
 exit 0
 endef
 

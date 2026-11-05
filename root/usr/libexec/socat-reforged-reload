@@ -2,4 +2,10 @@
 # Triggered by procd on /etc/config/socat change (via the ucitrack exec handler).
 # Performs a per-rule reconcile: only socat workers whose config actually
 # changed are restarted; the rest keep running.
+[ -x /etc/socat-boot.sh ] || exit 0
+# A one-shot reconcile also starts listeners.  If the user stopped the engine,
+# committing the config (Save & Apply) must not revive it unsupervised.
+pid=""
+read -r pid < /var/run/socat-reforged/engine.alive 2>/dev/null
+[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 0
 /etc/socat-boot.sh reconcile >/dev/null 2>&1

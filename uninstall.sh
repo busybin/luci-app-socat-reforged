@@ -44,7 +44,8 @@ rm -f /usr/share/rpcd/acl.d/luci-app-socat-reforged.json
 rm -f /usr/share/luci/menu.d/luci-app-socat-reforged.json
 rm -f /usr/share/ucitrack/luci-app-socat-reforged.json
 rm -f /www/luci-static/resources/view/network/socat-reforged.js
-rm -rf /var/run/socat-reforged
+rm -rf /var/run/socat-reforged /var/run/socat-reforged-update
+rm -rf /etc/socat-reforged-backup
 rm -f /var/log/socat-reforged.log
 rm -f /tmp/socat-reforged-update.state /tmp/socat-reforged-update.log
 rm -rf /tmp/socat-reforged-update.d

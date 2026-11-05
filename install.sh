@@ -13,18 +13,21 @@ set -eu
 HERE=$(dirname "$0")
 inst() { # src dst mode
   mkdir -p "$(dirname "$2")"
-  cp "$HERE/$1" "$2"
-  chmod "$3" "$2"
+  # Write a sibling and rename it: /etc/socat-boot.sh may be executing right
+  # now, and a truncate+rewrite can make the running shell read half a file.
+  tmp="$2.tmp.$$"
+  cp "$HERE/$1" "$tmp"
+  chmod "$3" "$tmp"
+  mv -f "$tmp" "$2"
   # a copy the package manager deferred is older than what we just installed
   rm -f "$2.apk-new" "$2.opkg-new"
   echo "installed $2"
 }
 
-# --- stale files from older package names/methods ---
-rm -f /usr/share/luci/menu.d/luci-app-socat.json \
-      /usr/share/ucitrack/luci-app-socat.json \
-      /www/luci-static/resources/view/network/socat.js \
-      /etc/init.d/luci_socat \
+# --- stale files from older *reforged* package names/methods ---
+# Do not touch luci-app-socat: that is the stock upstream package and this
+# app deliberately uses a different name so both can coexist.
+rm -f /etc/init.d/luci_socat \
       /etc/init.d/luci_socat_reforged \
       /etc/rc.d/S99luci_socat_reforged \
       /etc/rc.d/K10luci_socat_reforged 2>/dev/null || true

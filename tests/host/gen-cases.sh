@@ -312,6 +312,12 @@ FIX
 run_gen "$V6"
 check 'firewall_accept=0 -> no fw port' '' "$(fwls)"
 
+# a missing firewall_accept must not open the WAN either (the UI writes 0)
+sed '/^socat\.a\.firewall_accept=0$/d' "$WORK/in.show" > "$WORK/in.nofa"
+mv "$WORK/in.nofa" "$WORK/in.show"
+run_gen "$V6"
+check 'missing firewall_accept -> no fw port' '' "$(fwls)"
+
 # ---- listen_port as a range (one listener per port) ------------------------
 cat > "$WORK/in.show" <<'FIX'
 socat.r=config
@@ -372,6 +378,7 @@ socat.a.src_allow=192.168.1.0/24
 socat.a.dest_proto=tcp4
 socat.a.dest_ip=10.0.0.9
 socat.a.dest_port=80
+socat.a.firewall_accept=1
 FIX
 run_gen "$V6"
 contains 'src_allow adds range= to the v4 listener' 'range=192.168.1.0/24' "$(cat "$WORK/out.des")"
@@ -936,6 +943,7 @@ socat.s.ssl_key=/etc/ssl/k.pem
 socat.s.dest_proto=ssl
 socat.s.dest_ip=10.0.0.9
 socat.s.dest_port=443
+socat.s.firewall_accept=1
 socat.x=config
 socat.x.enable=1
 socat.x.proto=unix
@@ -951,6 +959,7 @@ socat.m.mcast_group=239.1.1.1
 socat.m.dest_proto=mcast
 socat.m.mcast_dst_group=239.2.2.2
 socat.m.mcast_dst_port=5000
+socat.m.firewall_accept=1
 FIX
 run_gen "$V6"
 check 'no target address is glued to the option before it' 0 \

@@ -381,14 +381,17 @@ gen_desired() {
 		log_rate "notools" 3600 "ERROR: awk ($AWK_BIN) or uci ($UCI_BIN) missing; not reconciling"
 		return 1
 	fi
-	: > "$WARNF"
-	: > "$DESF"
-	# awk only opens its output file on the first print, so without this an
-	# empty result would leave the *previous* port list in place: deleting the
-	# last forward (or turning firewall_accept off everywhere) would keep its
-	# WAN port open forever.
-	: > "$FWF"
-	: > "$SCHEDF"
+	# Generate into a private directory and publish only when both `uci show`
+	# and awk succeeded.  Truncating the live files first means a corrupt
+	# config (or an awk crash) looks like "the user disabled everything" and
+	# reconcile stops every worker.
+	local tmpd="$RUNDIR/gen.tmp" rc
+	rm -rf "$tmpd"
+	mkdir -p "$tmpd" 2>/dev/null || return 1
+	: > "$tmpd/warn"
+	: > "$tmpd/desired"
+	: > "$tmpd/fw"
+	: > "$tmpd/scheduled"
 	prune_pauses
 	pause_snapshot
 	prune_autostops
@@ -402,10 +405,26 @@ gen_desired() {
 	set -- $($DATE_BIN '+%u %H:%M' 2>/dev/null)
 	SCHED_DOW="${1:-}"
 	SCHED_HM="${2:-}"
-	$UCI_BIN show socat 2>/dev/null | "$AWK_BIN" -v ipv6="$IPV6" -v socat="$SOCAT_BIN" \
-		-v desf="$DESF" -v warnf="$WARNF" -v fwf="$FWF" -v pausef="$PAUSEF" \
-		-v schedf="$SCHEDF" -v dow="$SCHED_DOW" -v hm="$SCHED_HM" \
-		-v stopf="$AUTOSTOPF" -f "$GPROG"
+	if ! $UCI_BIN show socat > "$tmpd/uci" 2>/dev/null; then
+		rm -rf "$tmpd"
+		log_rate "ucifail" 3600 "ERROR: uci show socat failed; keeping the previous desired set"
+		return 1
+	fi
+	"$AWK_BIN" -v ipv6="$IPV6" -v socat="$SOCAT_BIN" \
+		-v desf="$tmpd/desired" -v warnf="$tmpd/warn" -v fwf="$tmpd/fw" -v pausef="$PAUSEF" \
+		-v schedf="$tmpd/scheduled" -v dow="$SCHED_DOW" -v hm="$SCHED_HM" \
+		-v stopf="$AUTOSTOPF" -f "$GPROG" < "$tmpd/uci"
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		rm -rf "$tmpd"
+		log_rate "genfail" 3600 "ERROR: generator failed (exit $rc); keeping the previous desired set"
+		return 1
+	fi
+	mv -f "$tmpd/desired" "$DESF" 2>/dev/null || { rm -rf "$tmpd"; return 1; }
+	mv -f "$tmpd/fw" "$FWF" 2>/dev/null
+	mv -f "$tmpd/scheduled" "$SCHEDF" 2>/dev/null
+	mv -f "$tmpd/warn" "$WARNF" 2>/dev/null
+	rm -rf "$tmpd"
 	return 0
 }
 
@@ -1332,6 +1351,7 @@ if [ "$1" = "cleanup" ]; then
 		fw_clear_rules
 		fw_reload
 	fi
+	[ -x "$NFT_BIN" ] && $NFT_BIN delete table inet "$NFT_TABLE" >/dev/null 2>&1
 	rm -rf "$RUNDIR"
 	rm -f "$HB"
 	exit 0
@@ -1349,6 +1369,12 @@ acquire_loop_lock() {
 		fi
 		lp=""
 		[ -f "$lockdir/pid" ] && read -r lp < "$lockdir/pid" 2>/dev/null
+		if [ -z "$lp" ]; then
+			# the winner writes the pid right after mkdir; a second loop
+			# starting in that window must not clear a live lock
+			sleep 1
+			[ -f "$lockdir/pid" ] && read -r lp < "$lockdir/pid" 2>/dev/null
+		fi
 		if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null \
 		   && grep -q 'socat-boot.sh' "/proc/$lp/cmdline" 2>/dev/null; then
 			[ "$warned" = 0 ] && { log "another engine loop (pid $lp) is active; idling this one"; warned=1; }

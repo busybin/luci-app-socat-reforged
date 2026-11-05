@@ -30,11 +30,15 @@ function has(label, needle, haystack) {
 /* ---------------------------------------------------------- tiny DOM ------ */
 const byId = {};
 function E(tag, attrs, children) {
-	const el = { tag, attrs: attrs || {}, children: children || [], textContent: '' };
+	/* a single child (often the result of _()) is legal in LuCI; keep the
+	 * stub's children an array so DOM operations behave like the real thing */
+	const kids = Array.isArray(children) ? children
+		: (children == null ? [] : [ children ]);
+	const el = { tag, attrs: attrs || {}, children: kids, textContent: '' };
 	if (el.attrs.id) byId[el.attrs.id] = el;
 	Object.defineProperty(el, 'textContent', {
 		get() { return this._t !== undefined ? this._t : flatten(this.children); },
-		set(v) { this._t = v; }
+		set(v) { this._t = v; this.children.length = 0; }
 	});
 	el.className = el.attrs.class || '';
 	el.style = {};
@@ -45,7 +49,14 @@ function E(tag, attrs, children) {
 	el.querySelector = () => null;
 	el.querySelectorAll = () => [];
 	el.click = function () {};
+	el.focus = function () {};
 	el.appendChild = function (c) { this.children.push(c); return c; };
+	el.removeChild = function (c) {
+		const i = this.children.indexOf(c);
+		if (i >= 0) this.children.splice(i, 1);
+		return c;
+	};
+	Object.defineProperty(el, 'firstChild', { get() { return this.children[0] || null; } });
 	el.removeAttribute = function () {};
 	el.remove = function () {};
 	return el;
@@ -820,6 +831,20 @@ ck('proxy_server takes a host name as well as an IPv4 literal',
 		await p;
 		has('the Restart result lands in the dialog', 'restarted', noteText(d.field));
 		ck('Restart does not notify the (hidden) page area', 0, NOTIFICATIONS.length);
+	}
+	/* Pause/Connections/Log live in the same dialog.  LuCI keeps one modal, so
+	 * calling ui.showModal() from one of them would replace the dialog and
+	 * throw away unsaved edits: they must render a panel inside it instead. */
+	{
+		const d = fakeDialog();
+		let opened = 0;
+		const orig = global.ui.showModal;
+		global.ui.showModal = () => { opened++; };
+		await optOf('_pause').onclick({ currentTarget: fakeButton(d.dlg, d.row, d.field) }, 'cfg1111');
+		ck('Pause does not replace the open dialog', 0, opened);
+		ck('...it renders its panel inside the dialog', true,
+			(d.dlg.children || []).some((c) => String(c.className).indexOf('socat-dialog-panel') >= 0));
+		global.ui.showModal = orig;
 	}
 
 	/* ---- the ACL must grant every ubus method the view calls --------------
