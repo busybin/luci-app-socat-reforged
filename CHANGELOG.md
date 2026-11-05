@@ -43,6 +43,13 @@
 
 ### Observability
 
+* **Traffic per rule.**  The engine keeps byte counters for every forward in
+  an nft table of its own (`inet socat_reforged`, a prerouting chain that only
+  counts), so a `fw4` reload does not reset them.  It samples the counters
+  every cycle into a one-hour ring, and the forward list gains a *Traffic*
+  column: the current rate plus the shape of the last hour.  Rules without a
+  network port (unix sockets) and rules the engine has not sampled yet show a
+  dash instead of a fake zero.
 * **Uptime and start count per rule.**  The rule dialog shows how long its
   listener has been up and how often the engine had to (re)start it; a rule
   that is paused, off-schedule or parked reports neither.

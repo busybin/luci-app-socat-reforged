@@ -1520,3 +1520,7 @@ msgstr "работает %s"
 #, javascript-format
 msgid "started %d times"
 msgstr "запусков: %d"
+
+#: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
+msgid "Traffic"
+msgstr "Трафик"

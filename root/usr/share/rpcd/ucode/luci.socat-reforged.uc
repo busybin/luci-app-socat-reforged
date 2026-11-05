@@ -41,6 +41,9 @@ const SCHED_FILE = '/var/run/socat-reforged/scheduled';
 const ERRDIR     = '/var/run/socat-reforged/err';
 const AUTOSTOPDIR = '/var/run/socat-reforged/autostop';
 const STARTSDIR  = '/var/run/socat-reforged/starts';
+const TRAFDIR   = '/var/run/socat-reforged/traffic';  /* r<N>.dat samples */
+const TRAFMAP   = '/var/run/socat-reforged/traffic.map'; /* r<N> -> sid */
+const TRAF_POINTS = 60;                            /* points the sparkline gets */
 const LOG_FILE  = '/var/log/socat-reforged.log';   /* engine's own log */
 const LOG_LINES = 300;                             /* lines one call returns */
 const RULE_LOG_LINES = 120;                        /* per-rule stderr tail */
@@ -83,6 +86,51 @@ function shellquote(s) {
 function to_int(v) {
 	const n = int(v);
 	return (n == null || n !== n) ? 0 : n;
+}
+
+/* Per-rule traffic, as sampled by the engine every cycle: one "epoch bytes"
+ * line per sample, keyed by the counter id in the engine's nft table.  The
+ * engine keeps ~1 h of samples; the view gets the newest TRAF_POINTS rates. */
+function read_traffic() {
+	const map = read_trim(TRAFMAP);
+	const out = {};
+	if (!map)
+		return out;
+	for (let line in split(map, '\n')) {
+		const f = split(line, '\t');
+		if (length(f) < 2)
+			continue;
+		const key = f[0], sid = f[1];
+		const raw = read_trim(sprintf('%s/%s.dat', TRAFDIR, key));
+		if (!raw)
+			continue;
+		const samples = [];
+		for (let l in split(raw, '\n')) {
+			const p = split(l, ' ');
+			if (length(p) < 2)
+				continue;
+			const t = to_int(p[0]), b = to_int(p[1]);
+			if (t > 0)
+				push(samples, [ t, b ]);
+		}
+		if (length(samples) < 2)
+			continue;
+		/* a counter reset (the engine rebuilt the table) shows up as a
+		 * negative delta: drop that one point instead of drawing a spike */
+		const series = [];
+		for (let i = 1; i < length(samples); i++) {
+			const dt = samples[i][0] - samples[i - 1][0];
+			const db = samples[i][1] - samples[i - 1][1];
+			push(series, (dt > 0 && db >= 0) ? db / dt : 0);
+		}
+		const n = length(series);
+		out[sid] = {
+			total: samples[n][1],
+			rate: series[n - 1],
+			series: (n > TRAF_POINTS) ? slice(series, n - TRAF_POINTS) : series
+		};
+	}
+	return out;
 }
 
 /* ------------------------------------------------- sockets from /proc/net --- */
@@ -1397,6 +1445,7 @@ function do_status() {
 		/* whether this build carries the self-update helper: the view hides
 		 * the update controls when it does not */
 		update_supported: update_supported(),
+		traffic: read_traffic(),
 		rules: out
 	};
 }

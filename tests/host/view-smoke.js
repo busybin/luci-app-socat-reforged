@@ -534,6 +534,23 @@ const descrCols = gridSec[0]
 ck('the listen hint stays out of the forward list', true,
 	!!(gridSec[0] || {}).nodescriptions || descrCols.length === 0);
 
+/* ---- the traffic column: a rate, a shape, and a dash when there is none --- */
+const trOpt = optOf('_traffic');
+ck('the forward list has a traffic column', true, !!trOpt);
+if (trOpt) {
+	const keep = v.status;
+	v.status = Object.assign({}, keep, { traffic: {
+		anySid: { total: 123456, rate: 1536, series: [ 0, 100, 200, 150, 300 ] }
+	} });
+	const cell = trOpt.textvalue('anySid');
+	has('the cell shows the current rate', '1.5 kB/s', String(cell.textContent));
+	ck('the cell carries a sparkline', 1,
+		cell.children.filter((c) => c.tag === 'svg').length);
+	has('a rule without samples shows a dash', '\u2014',
+		String(trOpt.textvalue('nope').textContent));
+	v.status = keep;
+}
+
 /* every rpc that carries positional params is a cross-file contract: rpcd
  * type-checks the names against the backend's `args` spec, so a parameter that
  * exists on one side only fails the whole call at runtime.  (Applies to this
