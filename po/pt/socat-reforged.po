@@ -1519,3 +1519,7 @@ msgstr "ativa há %s"
 #, javascript-format
 msgid "started %d times"
 msgstr "iniciada %d vezes"
+
+#: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
+msgid "Traffic"
+msgstr "Tráfego"

@@ -1519,3 +1519,7 @@ msgstr "稼働 %s"
 #, javascript-format
 msgid "started %d times"
 msgstr "%d 回起動"
+
+#: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
+msgid "Traffic"
+msgstr "トラフィック"

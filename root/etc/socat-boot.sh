@@ -101,6 +101,10 @@ AUTOSTOPDIR=$RUNDIR/autostop      # sid -> "signature<TAB>attempts" (gave up)
 AUTOSTOPF=$RUNDIR/autostopped     # snapshot the generator reads
 STARTSDIR=$RUNDIR/starts          # per listener: "<starts> <epoch> <fails>"
 RATELOG=$RUNDIR/ratelog
+TRAFDIR=$RUNDIR/traffic          # r<N>.dat: "epoch bytes" samples per rule
+TRAFMAP=$RUNDIR/traffic.map      # r<N> -> section id
+TRAFSPEC=$RUNDIR/traffic.spec    # rule set the live table was built from
+TRAFOK=$RUNDIR/traffic.ok        # present while the counter table is installed
 HB=/var/run/socat-reforged.hb
 ALIVE_MARK=$RUNDIR/engine.alive    # present only while our loop is running
 GPROG=/usr/libexec/socat-reforged-gen.awk
@@ -123,6 +127,8 @@ MEM_WARN=20          # warn below this % of MemTotal
 MEM_CRIT=10          # restart socat below this % of MemTotal
 MEM_FLOOR_KB=4096    # ... or below this absolute amount, whichever comes first
 FW_RETRY=300         # seconds to wait before retrying a failed fw4 reload
+NFT_TABLE=socat_reforged  # our own table: fw4 reloads never touch it
+TRAFRING=240         # traffic samples kept per rule (1 h at 15 s)
 AUTOSTOP_AFTER=${SOCAT_REFORGED_AUTOSTOP:-6}  # failed starts before a rule is parked
 case "$AUTOSTOP_AFTER" in ''|*[!0-9]*) AUTOSTOP_AFTER=6 ;; esac
 
@@ -922,8 +928,101 @@ publish_state() {
 			fi
 			echo "$sid $kind $port $pid $e"
 		done < "$DESF"
-	} > "$STATEF"
+	} > "$STATEF.tmp"
+	# atomic replace: the LuCI backend reads this file while the loop writes it
+	mv -f "$STATEF.tmp" "$STATEF" 2>/dev/null
 	copy_file "$STATEF" "$STATEC"
+}
+
+# ----------------------------------------------------------------- traffic ---
+
+# Per-rule byte counters.  They live in a table of our own (fw4 only manages
+# "inet fw4", so a firewall reload does not reset them) and the chain carries
+# nothing but `counter` statements -- no verdict -- so even a stale table
+# cannot drop or redirect traffic.
+traffic_spec() {  # $DESF -> "proto TAB sid TAB port,port,..."
+	[ -f "$DESF" ] || return 0
+	$AWK_BIN -F "$TAB" '
+		$2 == "tcp" || $2 == "tcp6" || $2 == "ssltcp" { p = "tcp" }
+		$2 == "udp" || $2 == "udp6"                  { p = "udp" }
+		$2 == "unix" || $3 == "-" || p == ""         { next }
+		{
+			k = p "|" $1
+			if (!(k in seen)) { seen[k] = 1; order[++n] = k }
+			if (index(" " ports[k] " ", " " $3 " ") == 0)
+				ports[k] = ports[k] " " $3
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				split(order[i], a, "|")
+				print a[1] "\t" a[2] "\t" substr(ports[order[i]], 2)
+			}
+		}' "$DESF" 2>/dev/null
+}
+
+sync_traffic() {
+	[ -x "$NFT_BIN" ] || return 0
+	local want="$RUNDIR/traffic.want" script="$RUNDIR/traffic.nft" proto sid ports i=0
+	traffic_spec > "$want" 2>/dev/null || return 0
+	# unchanged rule set: leave the table alone so the counters keep running
+	if [ -f "$TRAFOK" ] && same_file "$want" "$TRAFSPEC"; then
+		rm -f "$want"
+		return 0
+	fi
+	{
+		echo "table inet $NFT_TABLE"
+		echo "delete table inet $NFT_TABLE"
+		echo "table inet $NFT_TABLE {"
+		echo "	chain pre {"
+		echo "		type filter hook prerouting priority -150; policy accept;"
+		: > "$TRAFMAP"
+		while IFS="$TAB" read -r proto sid ports; do
+			[ -n "$proto" ] || continue
+			i=$((i + 1))
+			printf '\t\t%s dport { %s } counter comment "r%d"\n' \
+				"$proto" "$(printf '%s' "$ports" | $TR_BIN ' ' ',')" "$i"
+			printf 'r%d\t%s\n' "$i" "$sid" >> "$TRAFMAP"
+		done < "$want"
+		echo "	}"
+		echo "}"
+	} > "$script"
+	if $NFT_BIN -f "$script" 2>/dev/null; then
+		mv -f "$want" "$TRAFSPEC" 2>/dev/null
+		: > "$TRAFOK"
+		rm -rf "$TRAFDIR" 2>/dev/null
+		mkdir -p "$TRAFDIR" 2>/dev/null
+		log "traffic: counters rebuilt ($i rules)"
+	else
+		rm -f "$TRAFOK" 2>/dev/null
+		log_rate "traffic" 3600 "WARN: could not install the traffic counters (nft failed); the Traffic column stays empty"
+	fi
+	rm -f "$script" 2>/dev/null
+}
+
+sample_traffic() {
+	[ -f "$TRAFOK" ] || return 0
+	local now f key bytes
+	now=$($DATE_BIN +%s 2>/dev/null)
+	is_uint "$now" || return 0
+	mkdir -p "$TRAFDIR" 2>/dev/null
+	$NFT_BIN list table inet "$NFT_TABLE" 2>/dev/null | $AWK_BIN '
+		/counter packets/ && /comment "r[0-9]+"/ {
+			if (!match($0, /comment "r[0-9]+"/)) next
+			c = substr($0, RSTART + 9, RLENGTH - 10)
+			if (!match($0, /bytes [0-9]+/)) next
+			print c "\t" substr($0, RSTART + 6, RLENGTH - 6)
+		}' > "$RUNDIR/traffic.now" 2>/dev/null || return 0
+	while IFS="$TAB" read -r key bytes; do
+		[ -n "$key" ] || continue
+		is_uint "$bytes" || continue
+		f="$TRAFDIR/$key.dat"
+		printf '%s %s\n' "$now" "$bytes" >> "$f"
+		# ring: one line per cycle, so trim instead of growing without bound
+		if [ "$($WC_BIN -l < "$f" 2>/dev/null)" -gt "$TRAFRING" ] 2>/dev/null; then
+			$TAIL_BIN -n "$TRAFRING" "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
+		fi
+	done < "$RUNDIR/traffic.now"
+	rm -f "$RUNDIR/traffic.now" 2>/dev/null
 }
 
 # --------------------------------------------------------------- firewall ---
@@ -1442,6 +1541,8 @@ while true; do
 	fi
 
 	sync_firewall
+	sync_traffic
+	sample_traffic
 	log_rotate
 	heartbeat
 

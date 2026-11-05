@@ -46,44 +46,53 @@ var ENGINE_SECTION = 'reforged';
 var UPDATE_POLL_MS = 1200;
 /* ...and how long an automatic check stays fresh (the router caches 6h too) */
 var UPDATE_RECHECK_MS = 6 * 3600 * 1000;
+/* a failed check (offline, GitHub down) must not silence the notice for six
+ * hours: retry it on a short backoff instead */
+var UPDATE_RETRY_MS = 5 * 60 * 1000;
 
 /* theme-aware styling: uses LuCI CSS variables so light/dark both look right */
 var REPO_URL = 'https://github.com/busybin/luci-app-socat-reforged';
 var STYLE = '\
 .socat-page>*{padding-left:2%;padding-right:2%}\
 .socat-page .cbi-section-actions{margin:.8em 0 .3em}\
-.socat-tiles{display:flex;flex-wrap:wrap;gap:12px;margin:.4em 0 0}\
-.socat-tile{flex:1 1 150px;min-width:150px;border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:8px;padding:10px 14px;background:var(--background-color-medium,rgba(128,128,128,.06))}\
-.socat-tile .v{font-size:1.55em;font-weight:600;line-height:1.15}\
-.socat-tile .l{opacity:.65;font-size:.85em;margin-top:2px}\
-.socat-tile .s{opacity:.55;font-size:.78em;margin-top:2px;min-height:1em}\
+.socat-strip{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:12px 0;border-top:1px solid var(--border-color-low,rgba(128,128,128,.25));border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25))}\
+.socat-cell{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}\
+.socat-cell .v{font-size:1.2em;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}\
+.socat-cell .v.socat-up::before{content:"\\25CF";margin-right:6px;font-size:.9em}\
+.socat-cell .v.socat-down::before{content:"\\25CB";margin-right:6px;font-size:.9em}\
+.socat-cell .l{font-size:.8em;opacity:.55}\
+.socat-strip-note{flex:1 1 200px;font-size:.8em;opacity:.6}\
+.socat-strip-actions{display:flex;gap:8px;margin-left:auto}\
 .socat-up{color:var(--success-color-medium,#2e7d32)}\
 .socat-down{color:var(--error-color-medium,#c62828)}\
 .socat-warn{color:var(--warn-color-medium,#b8860b)}\
 .socat-off{opacity:.45}\
-.socat-dot{font-weight:700}\
+.socat-dot{font-weight:600}\
 .socat-st{white-space:nowrap}\
-.socat-st .conns{opacity:.6;font-size:.85em;margin-left:.35em}\
-.socat-target{white-space:nowrap}\
+.socat-st .conns{opacity:.6;font-size:.85em;margin-left:6px;font-variant-numeric:tabular-nums}\
+.socat-traffic{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}\
+.socat-traffic .socat-rate{min-width:5.2em}\
+.socat-spark{opacity:.6;color:var(--primary-color-medium,#2980b9);overflow:visible}\
+.socat-target{white-space:nowrap;font-variant-numeric:tabular-nums}\
 .socat-target .dp{opacity:.55;font-size:.85em;margin-left:.5em}\
 .socat-hint{opacity:.7;font-size:.9em;margin-top:.3em}\
-.socat-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:.6em 0}\
-.socat-toolbar input.socat-search{flex:1 1 180px;min-width:140px;padding:6px 10px;border:1px solid var(--border-color-medium,rgba(128,128,128,.4));border-radius:6px;background:var(--background-color-high,transparent);color:inherit}\
+.socat-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}\
+.socat-toolbar input.socat-search{flex:1 1 180px;min-width:140px;padding:6px 10px;border:1px solid var(--border-color-medium,rgba(128,128,128,.4));border-radius:8px;background:var(--background-color-high,transparent);color:inherit}\
 .socat-chips{display:inline-flex;flex-wrap:wrap;gap:6px}\
-.socat-chip.active{font-weight:700;box-shadow:inset 0 -2px 0 currentColor}\
-.socat-dirty{background:var(--error-color-medium,#c62828);color:var(--on-error-color,#fff);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.95em}\
+.socat-chip.active{font-weight:600;box-shadow:inset 0 -2px 0 currentColor}\
+.socat-dirty{background:var(--background-color-medium,rgba(128,128,128,.08));border-left:3px solid var(--warn-color-medium,#f0c629);padding:8px 12px;border-radius:6px;margin:8px 0;font-size:.95em}\
 .socat-alert{background:var(--warn-color-medium,#f0c629);color:var(--on-warn-color,#3a2f00);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.92em}\
-.socat-empty{border:1px dashed var(--border-color-medium,rgba(128,128,128,.4));border-radius:8px;padding:24px;text-align:center;margin:.6em 0}\
-tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-medium,#f0c629)}\tr.socat-fwconflict>td:first-child{box-shadow:inset 3px 0 0 var(--error-color-medium,#c62828)}\.socat-fwshadow>td:first-child{box-shadow:inset 3px 0 0 var(--border-color-medium,rgba(128,128,128,.4))}\.socat-conns{cursor:pointer;text-decoration:underline dotted}\.socat-peers{width:100%;border-collapse:collapse;font-size:.92em}\.socat-peers th,.socat-peers td{padding:4px 8px;border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25));text-align:left;white-space:nowrap}\.socat-peers th{opacity:.7;font-weight:600}\
+.socat-empty{border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:12px;padding:24px;text-align:center;margin:8px 0;background:var(--background-color-medium,rgba(128,128,128,.04))}\
+tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-medium,#f0c629)}\tr.socat-fwconflict>td:first-child{box-shadow:inset 3px 0 0 var(--error-color-medium,#c62828)}\.socat-fwshadow>td:first-child{box-shadow:inset 3px 0 0 var(--border-color-medium,rgba(128,128,128,.4))}\.socat-conns{cursor:pointer;text-decoration:underline dotted}\.socat-peers{width:100%;border-collapse:collapse;font-size:.92em;font-variant-numeric:tabular-nums}\.socat-peers th,.socat-peers td{padding:4px 8px;border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25));text-align:left;white-space:nowrap}\.socat-peers th{opacity:.7;font-weight:600}\
 .socat-errs{background:var(--error-color-low,rgba(198,40,40,.12));border:1px solid var(--error-color-medium,#c62828);color:var(--error-color-medium,#c62828);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.92em}\
 .socat-reason{font-size:.8em;opacity:.75;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22em}\
 .socat-log{max-height:20em;overflow:auto;font-family:var(--mono-font-family,monospace);font-size:.8em;white-space:pre-wrap;word-break:break-all;background:var(--background-color-low,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:6px;padding:8px 10px;margin:.5em 0 0}\
 .socat-logbox{margin:.8em 0 0}\
 .socat-logbox summary{cursor:pointer;font-weight:600;padding:.3em 0}\
-.socat-io{background:var(--background-color-high,transparent);border:1px solid var(--primary-color-medium,#2980b9);color:var(--primary-color-medium,#2980b9);font-weight:600}\
-.socat-io:hover{border-color:var(--primary-color-high,#1f6aa2);color:var(--primary-color-high,#1f6aa2)}\
+.socat-io{background:transparent;border:1px solid var(--border-color-medium,rgba(128,128,128,.4));color:inherit;font-weight:500}\
+.socat-io:hover{border-color:var(--border-color-high,rgba(128,128,128,.6));background:var(--background-color-medium,rgba(128,128,128,.06))}\
 .socat-adv{margin:.6em 0}\
-.socat-meta{font-size:.85rem;opacity:.72;margin:-.35em 0 .8em;display:flex;flex-wrap:wrap;align-items:center;gap:.4em}\
+.socat-meta{font-size:.85rem;opacity:.72;margin:-4px 0 12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}\
 .socat-ver{font-weight:600;opacity:.9}\
 .socat-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}\
 .socat-link:hover{opacity:1}\
@@ -141,6 +150,44 @@ function ageText(sec) {
 	if (sec < 3600) return Math.floor(sec / 60) + 'm';
 	if (sec < 86400) return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
 	return Math.floor(sec / 86400) + 'd ' + Math.floor((sec % 86400) / 3600) + 'h';
+}
+
+/* traffic: bytes/s in the largest unit that still reads as a small number */
+function humanRate(bps) {
+	if (!(bps > 0)) return '0 B/s';
+	var u = [ 'B/s', 'kB/s', 'MB/s', 'GB/s' ], i = 0;
+	while (bps >= 1000 && i < u.length - 1) { bps /= 1000; i++; }
+	return ((i > 0 && bps < 10) ? bps.toFixed(1) : String(Math.round(bps))) + ' ' + u[i];
+}
+
+/* the sampled rates as a 72x18 shape: no axes, no labels, no fill — the
+ * number next to it carries the value, the line carries the trend */
+function sparkline(series) {
+	var w = 72, h = 18, max = 0, i, pts = [];
+	var n = (series || []).length;
+	for (i = 0; i < n; i++)
+		if (series[i] > max) max = series[i];
+	for (i = 0; i < n; i++) {
+		var x = (n > 1) ? (i * w / (n - 1)) : 0;
+		var y = (max > 0) ? (h - 1 - (series[i] / max) * (h - 2)) : (h - 1);
+		pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+	}
+	return E('svg', { 'class': 'socat-spark', 'viewBox': '0 0 ' + w + ' ' + h,
+		'width': String(w), 'height': String(h), 'aria-hidden': 'true' }, [
+		E('polyline', { 'points': pts.join(' '), 'fill': 'none',
+			'stroke': 'currentColor', 'stroke-width': '1.2' })
+	]);
+}
+
+/* one rule's traffic cell; rebuilt on every poll so the shape moves */
+function fillTraffic(el, t) {
+	if (!el) return;
+	/* rebuilt on every poll: drop the old children instead of using innerHTML */
+	while (el.firstChild)
+		el.removeChild(el.firstChild);
+	el.appendChild(E('span', { 'class': 'socat-rate' }, t ? humanRate(t.rate) : '—'));
+	if (t && t.series && t.series.length > 1)
+		el.appendChild(sparkline(t.series));
 }
 
 function modalNote(btn, text, cls) {
@@ -704,6 +751,12 @@ return view.extend({
 		return out;
 	},
 
+	/* the engine samples every cycle; the backend keeps the last hour */
+	trafficFor: function(sid) {
+		var t = this.status && this.status.traffic;
+		return (t && t[sid]) ? t[sid] : null;
+	},
+
 	/* recompute tiles + every row status + flags; called on poll and after actions */
 	recount: function() {
 		var self = this;
@@ -712,10 +765,12 @@ return view.extend({
 		var es = st.engine || {};
 
 		(uci.sections('socat', 'config') || []).forEach(function(s) {
-			var el = document.getElementById('socat-st-' + s['.name']);
+			var sid = s['.name'];
+			fillTraffic(document.getElementById('socat-tr-' + sid), self.trafficFor(sid));
+			var el = document.getElementById('socat-st-' + sid);
 			if (!el)
 				return;
-			var r = self.statFor(s['.name']);
+			var r = self.statFor(sid);
 			el.className = 'socat-st ' + r.cls;
 			el.textContent = r.dot + ' ' + r.label;
 			if (r.error)
@@ -1976,42 +2031,32 @@ return view.extend({
 		o.description = _('Peer allowlist: comma-separated CIDRs. Empty means everyone. Other peers are refused while the listener stays up (socat range=).');
 
 		/* table-only: target IP (+ small proto suffix) */
+		/* table-only: target as host:port (+ small proto suffix); a separate
+		 * port column cost width and split one address across two cells */
 		o = s.option(form.DummyValue, '_target', _('Target'));
 		o.modalonly = false;
 		o.cfgvalue = function(section_id) { return uci.get('socat', section_id, 'dest_ip') || ''; };
 		o.textvalue = function(section_id) {
-			var ip = uci.get('socat', section_id, 'dest_ip') || '?';
 			var dp = (uci.get('socat', section_id, 'dest_proto') || 'tcp4').toUpperCase();
-			return E('span', { 'class': 'socat-target' }, [ ip, E('span', { 'class': 'dp' }, dp) ]);
+			var ip = uci.get('socat', section_id, 'dest_ip') || '';
+			var port = uci.get('socat', section_id, 'dest_port') || '';
+			var dst = ip ? (ip + (port ? ':' + port : ''))
+				: (uci.get('socat', section_id, 'dst_unix_path') || '—');
+			return E('span', { 'class': 'socat-target' }, [ dst, E('span', { 'class': 'dp' }, dp) ]);
 		};
 
-		/* table-only: target port */
-		o = s.option(form.DummyValue, '_dport', _('Target port'));
-		o.modalonly = false;
-		o.cfgvalue = function(section_id) { return uci.get('socat', section_id, 'dest_port') || ''; };
-		o.textvalue = function(section_id) { return uci.get('socat', section_id, 'dest_port') || '?'; };
-
-		/* table-only: live status (+ active connection count) */
-		o = s.option(form.DummyValue, '_status', _('Status'));
+		/* table-only: bytes/s plus the last hour as a shape, sampled by the
+		 * engine from its own nft counters */
+		o = s.option(form.DummyValue, '_traffic', _('Traffic'));
 		o.modalonly = false;
 		o.cfgvalue = function(section_id) {
-			var st = self.statFor(section_id);
-			return st.cls === 'socat-up' ? '1 listening' : (st.cls === 'socat-warn' ? '2 partial' : (st.cls === 'socat-down' ? '3 down' : '4 disabled'));
+			var t = self.trafficFor(section_id);
+			return t ? String(Math.round(t.rate)) : '';
 		};
 		o.textvalue = function(section_id) {
-			var r = self.statFor(section_id);
-			var kids = [ r.dot + ' ' + r.label ];
-			if (r.conns > 0) {
-				var cb = E('span', { 'class': 'conns socat-conns', 'title': _('Show connections') }, '· ' + r.conns);
-				cb.addEventListener('click', L.bind(function(ev) {
-					ev.stopPropagation();
-					this.handlePeers(section_id);
-				}, self));
-				kids.push(cb);
-			}
-			if (r.error)
-				kids.push(E('div', { 'class': 'socat-reason', 'title': r.error }, '⚠ ' + r.error));
-			return E('span', { 'id': 'socat-st-' + section_id, 'class': 'socat-st ' + r.cls }, kids);
+			var el = E('span', { 'class': 'socat-traffic', 'id': 'socat-tr-' + section_id });
+			fillTraffic(el, self.trafficFor(section_id));
+			return el;
 		};
 
 		/* modal-only: per-rule actions */
