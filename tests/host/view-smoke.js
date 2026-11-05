@@ -543,7 +543,8 @@ if (trOpt) {
 		anySid: { total: 123456, rate: 1536, series: [ 0, 100, 200, 150, 300 ] }
 	} });
 	const cell = trOpt.textvalue('anySid');
-	has('the cell shows the current rate', '1.5 kB/s', String(cell.textContent));
+	has('the cell shows the current rate', '1.54 kB/s', String(cell.textContent));
+	has('the cell shows the running total', '123 kB', String(cell.textContent));
 	ck('the cell carries a sparkline', 1,
 		cell.children.filter((c) => c.tag === 'svg').length);
 	has('a rule without samples shows a dash', '\u2014',

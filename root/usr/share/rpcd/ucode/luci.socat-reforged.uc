@@ -43,7 +43,9 @@ const AUTOSTOPDIR = '/var/run/socat-reforged/autostop';
 const STARTSDIR  = '/var/run/socat-reforged/starts';
 const TRAFDIR   = '/var/run/socat-reforged/traffic';  /* r<N>.dat samples */
 const TRAFMAP   = '/var/run/socat-reforged/traffic.map'; /* r<N> -> sid */
-const TRAF_POINTS = 60;                            /* points the sparkline gets */
+const TRAF_POINTS = 240;                           /* points the sparkline gets */
+const TRAFLIVE  = '/var/run/socat-reforged/traffic.live';  /* last live read */
+const TRAFOK_FILE = '/var/run/socat-reforged/traffic.ok';  /* engine installed it */
 const LOG_FILE  = '/var/log/socat-reforged.log';   /* engine's own log */
 const LOG_LINES = 300;                             /* lines one call returns */
 const RULE_LOG_LINES = 120;                        /* per-rule stderr tail */
@@ -88,10 +90,70 @@ function to_int(v) {
 	return (n == null || n !== n) ? 0 : n;
 }
 
-/* Per-rule traffic, as sampled by the engine every cycle: one "epoch bytes"
- * line per sample, keyed by the counter id in the engine's nft table.  The
- * engine keeps ~1 h of samples; the view gets the newest TRAF_POINTS rates. */
+/* Live byte counters straight out of nft.  The engine's ring is a 15 s
+ * average, which is too coarse for a page that polls every 5 s: the number
+ * would sit still for two polls and then jump. */
+function read_counters() {
+	const out = {};
+	if (readfile(TRAFOK_FILE) == null)
+		return out;
+	const raw = shell('nft -j list table inet socat_reforged 2>/dev/null');
+	if (!raw)
+		return out;
+	let doc;
+	try { doc = json(raw); }
+	catch (e) { return out; }
+	if (doc == null || doc.nftables == null)
+		return out;
+	for (let o in doc.nftables) {
+		if (o.rule == null || o.rule.comment == null)
+			continue;
+		for (let e in o.rule.expr) {
+			if (e.counter != null) {
+				out[o.rule.comment] = to_int(e.counter.bytes);
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+/* bytes/s over the window since the previous poll.  A window shorter than a
+ * second (two tabs polling) or longer than the poll timeout (page was closed)
+ * is not a rate, so it is dropped and the caller falls back to the ring. */
+function live_rates(counters, now) {
+	const prev = {};
+	for (let line in split(read_trim(TRAFLIVE), '\n')) {
+		const p = split(line, '\t');
+		if (length(p) >= 3)
+			prev[p[1]] = { t: to_int(p[0]), b: to_int(p[2]) };
+	}
+	const out = {};
+	const keep = [];
+	for (let key in counters) {
+		const cur = counters[key];
+		push(keep, sprintf('%d\t%s\t%d', now, key, cur));
+		const p = prev[key];
+		if (p == null)
+			continue;
+		const dt = now - p.t;
+		if (dt < 1 || dt > 30)
+			continue;
+		const db = cur - p.b;
+		if (db < 0)                       /* the table was rebuilt */
+			continue;
+		out[key] = db / dt;
+	}
+	writefile(TRAFLIVE, length(keep) ? sprintf('%s\n', join('\n', keep)) : '');
+	return out;
+}
+
+/* Per-rule traffic.  The ring (one "epoch bytes" line per engine cycle) is the
+ * shape; the counters read now give the rate and the running total. */
 function read_traffic() {
+	const now = time();
+	const counters = read_counters();
+	const live = live_rates(counters, now);
 	const map = read_trim(TRAFMAP);
 	const out = {};
 	if (!map)
@@ -101,9 +163,16 @@ function read_traffic() {
 		if (length(f) < 2)
 			continue;
 		const key = f[0], sid = f[1];
+		const liveTotal = (counters[key] != null) ? counters[key] : null;
+		const liveRate = (live[key] != null) ? live[key] : null;
 		const raw = read_trim(sprintf('%s/%s.dat', TRAFDIR, key));
-		if (!raw)
+		if (!raw) {
+			/* the engine has not sampled this rule yet, but a counter is
+			 * already there: report it instead of hiding the rule */
+			if (liveTotal != null)
+				out[sid] = { total: liveTotal, rate: liveRate ?? 0, series: [] };
 			continue;
+		}
 		const samples = [];
 		for (let l in split(raw, '\n')) {
 			const p = split(l, ' ');
@@ -113,8 +182,11 @@ function read_traffic() {
 			if (t > 0)
 				push(samples, [ t, b ]);
 		}
-		if (length(samples) < 2)
+		if (length(samples) < 2) {
+			if (liveTotal != null)
+				out[sid] = { total: liveTotal, rate: liveRate ?? 0, series: [] };
 			continue;
+		}
 		/* a counter reset (the engine rebuilt the table) shows up as a
 		 * negative delta: drop that one point instead of drawing a spike */
 		const series = [];
@@ -125,8 +197,8 @@ function read_traffic() {
 		}
 		const n = length(series);
 		out[sid] = {
-			total: samples[n][1],
-			rate: series[n - 1],
+			total: (liveTotal != null) ? liveTotal : samples[n][1],
+			rate: (liveRate != null) ? liveRate : series[n - 1],
 			series: (n > TRAF_POINTS) ? slice(series, n - TRAF_POINTS) : series
 		};
 	}

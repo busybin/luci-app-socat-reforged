@@ -47,7 +47,9 @@
   an nft table of its own (`inet socat_reforged`, a prerouting chain that only
   counts), so a `fw4` reload does not reset them.  It samples the counters
   every cycle into a one-hour ring, and the forward list gains a *Traffic*
-  column: the current rate plus the shape of the last hour.  Rules without a
+  column: the current rate, the running total and the shape of the last hour.
+  The rate is read straight from the counters on every poll (the one-hour ring
+  is a 15 s average and would sit still between samples).  Rules without a
   network port (unix sockets) and rules the engine has not sampled yet show a
   dash instead of a fake zero.
 * **Uptime and start count per rule.**  The rule dialog shows how long its
