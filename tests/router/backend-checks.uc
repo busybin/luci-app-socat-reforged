@@ -370,9 +370,9 @@ if (up1.ok === true) {
  * running, so this cannot stomp on one. */
 if (up0.state != 'running') {
 	/* the state file lives in the root-owned runtime dir, not /tmp */
-	const STATE = '/var/run/socat-reforged/update.state';
+	const STATE = '/var/run/socat-reforged-update/update.state';
 	const saved = readfile(STATE);
-	system('mkdir -p /var/run/socat-reforged');
+	system('mkdir -p /var/run/socat-reforged-update');
 	writefile(STATE, 'running 1\n');
 	const gi = obj.update_install.call();
 	ck('a claimed update run blocks a second one', false, gi.ok);

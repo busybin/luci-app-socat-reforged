@@ -159,6 +159,8 @@ drop-in replacement with a modern, ucode-native view.
 
 Runtime state lives in `/var/run/socat-reforged/` (`desired`, `state`, `fw.sig`, `fw.zones`,
 `err/<sid>-<kind>-<port>.log`, `pause/<sid>`, `ratelog/`), the heartbeat in `/var/run/socat-reforged.hb`.
+A running self-update keeps its progress in `/var/run/socat-reforged-update/`, so the
+engine's post-install cleanup cannot remove it.
 `socat-boot.sh status` prints a human-readable summary.
 
 ## What the engine works out for itself

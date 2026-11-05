@@ -765,13 +765,15 @@ END {
 
 			# (a unix listener breaks out of this loop above, so it never
 			# reaches this line: it opens no port on the wire)
-			if (fa != "0")
+			# Missing firewall_accept means "do not open the WAN": the UI
+			# writes 0 explicitly, so only an explicit 1 may open a port.
+			if (fa == "1")
 				print ((proto == "ssl") ? "tcp" : proto) "\t" lp "\t" \
 					(SRC4F == "" ? "-" : substr(SRC4F, 2)) "\t" \
 					(SRC6F == "" ? "-" : substr(SRC6F, 2)) > fwf
 		}
 		# joining a multicast group needs IGMP accepted on the WAN zones
-		if (mcgrp != "" && fa != "0")
+		if (mcgrp != "" && fa == "1")
 			print "igmp\t-\t-\t-" > fwf
 	}
 }

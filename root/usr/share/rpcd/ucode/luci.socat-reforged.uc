@@ -451,6 +451,24 @@ function sid_ok(s) {
 	return true;
 }
 
+/* The engine names its per-listener files "<sid>-<kind>-<port>" (and
+ * "<sid>-<kind>-<port>.log" for stderr).  A plain "starts with sid-" test
+ * matches another rule whose id starts with the same text ("a" vs "a-b"), so
+ * the remainder must be a known kind followed by a port. */
+function rule_file_match(name, sid, ext) {
+	const prefix = sid + '-';
+	if (substr(name, 0, length(prefix)) != prefix)
+		return false;
+	let rest = substr(name, length(prefix));
+	if (ext != '') {
+		if (length(rest) <= length(ext) ||
+		    substr(rest, length(rest) - length(ext)) != ext)
+			return false;
+		rest = substr(rest, 0, length(rest) - length(ext));
+	}
+	return match(rest, /^(tcp|tcp6|udp|udp6|ssltcp|unix)-([0-9]+|-)$/) != null;
+}
+
 /* socat address host part: brackets only around a *literal* IPv6 address.
  * A hostname must go in unbracketed ("TCP6:example.org:80") or socat cannot
  * resolve it — the "IPv6 domain does not forward" class of bug. */
@@ -477,9 +495,11 @@ function path_ok(s) {
 
 /* 224.0.0.0 - 239.255.255.255, the range ok_mgroup() accepts */
 function mgroup_ok(s) {
-	const f = split(s ?? '', '.');
-	if (length(f) != 4)
+	/* int() accepts trailing junk ("1,sp=1" -> 1), and this string ends up
+	 * in a socat address where a comma starts an option. */
+	if (match(s ?? '', /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/) == null)
 		return false;
+	const f = split(s, '.');
 	for (let i = 0; i < 4; i++) {
 		const n = to_int(f[i]);
 		if (n < 0 || n > 255)
@@ -550,7 +570,7 @@ function read_rules() {
 			proxy: uci.get(UCI_CFG, sid, 'proxy') ?? '',
 			proxy_server: uci.get(UCI_CFG, sid, 'proxy_server') ?? '',
 			proxy_port: to_int(uci.get(UCI_CFG, sid, 'proxy_port')),
-			firewall_accept: (uci.get(UCI_CFG, sid, 'firewall_accept') ?? '1') == '1',
+			firewall_accept: (uci.get(UCI_CFG, sid, 'firewall_accept') ?? '0') == '1',
 			sched_days: uci.get(UCI_CFG, sid, 'sched_days') ?? '',
 			sched_start: uci.get(UCI_CFG, sid, 'sched_start') ?? '',
 			sched_end: uci.get(UCI_CFG, sid, 'sched_end') ?? '',
@@ -634,7 +654,7 @@ function rule_error_from_logs(sid) {
 		return '';
 	for (let i = 0; i < length(names); i++) {
 		const n = names[i];
-		if (substr(n, 0, length(sid) + 1) != sid + '-')
+		if (!rule_file_match(n, sid, '.log'))
 			continue;
 		const t = trim(readfile(`${ERRDIR}/${n}`) ?? '');
 		if (t != '')
@@ -905,8 +925,10 @@ const VERSION_FILE   = '/usr/libexec/socat-reforged-version';
 const UPDATE_SCRIPT  = '/usr/libexec/socat-reforged-update';
 /* Root-owned runtime directory: /tmp is world-writable and its predictable
  * names could be pre-created as symlinks (a root write through one would
- * truncate an arbitrary file). */
-const UPDATE_DIR     = '/var/run/socat-reforged';
+ * truncate an arbitrary file).  It must NOT be the engine's $RUNDIR: the new
+ * package's postinst calls `socat-boot.sh cleanup`, which removes $RUNDIR
+ * while this update job is still installing the remaining language packs. */
+const UPDATE_DIR     = '/var/run/socat-reforged-update';
 const UPDATE_STATE   = UPDATE_DIR + '/update.state';
 const UPDATE_LOG     = UPDATE_DIR + '/update.log';
 const UPDATE_CACHE   = UPDATE_DIR + '/update-cache.json';
@@ -1189,8 +1211,11 @@ function pick_assets(assets) {
 		return out;
 
 	const app = asset_named(assets, 'luci-app-socat-reforged', ext);
-	if (app != null)
-		push(out, app);
+	/* No app asset means there is nothing to update: returning only language
+	 * packs would install those and then report "update installed". */
+	if (app == null)
+		return out;
+	push(out, app);
 
 	/* Every language pack that is installed here has to be updated as well,
 	 * otherwise the page falls back to English on the next string change.
@@ -1246,10 +1271,6 @@ function do_update_install() {
 	if (!update_url_ok(sums.url))
 		return { ok: false, error: 'the checksum file does not come from this project' };
 
-	/* claim the run *before* spawning: a poll that lands between this call and
-	 * the helper's first write must not see the previous run's result */
-	writefile(UPDATE_STATE, 'running 0');
-
 	const urls = [ shellquote(sums.url) ];
 	const names = [];
 	for (let i = 0; i < length(picks); i++) {
@@ -1259,12 +1280,21 @@ function do_update_install() {
 		push(names, picks[i].name);
 	}
 
+	/* Claim the run *after* every check passed and immediately before the
+	 * spawn: an early claim left a permanent "running 0" state behind when a
+	 * later URL check failed.  The tiny gap is covered by the helper's own
+	 * write, and a second caller is refused once that file exists. */
+	if (writefile(UPDATE_STATE, 'running 0') == null)
+		return { ok: false, error: 'the update state directory is not writable' };
+
 	/* setsid: the new package's postinst restarts rpcd, which must not take
 	 * the install down with it */
 	const pre = (fs.access('/usr/bin/setsid') || fs.access('/bin/setsid')) ? 'setsid ' : '';
 	const rc = shell_rc(`${SAFE_PATH}${pre}${shellquote(UPDATE_SCRIPT)} ${join(' ', urls)} >/dev/null 2>&1 &`);
-	if (rc != 0)
+	if (rc != 0) {
+		writefile(UPDATE_STATE, 'fail the update helper could not be started\n');
 		return { ok: false, error: 'the update helper could not be started', detail: `exit ${rc}` };
+	}
 
 	return { ok: true, started: true, version: info.latest_tag, files: names };
 }
@@ -1396,7 +1426,7 @@ function do_test(args) {
 	/* A multicast target is send-only: a datagram either leaves the box or
 	 * it does not, and socat cannot report anything back. */
 	if (dproto == 'mcast') {
-		if (!mgroup_ok(mgroup) || mport <= 0)
+		if (!mgroup_ok(mgroup) || mport <= 0 || mport > 65535)
 			return { ok: false, detail: 'a multicast target needs mcast_dst_group and mcast_dst_port' };
 		const rcm = shell_rc(`${SAFE_PATH}socat -T3 -u /dev/null ${shellquote(`UDP4-DATAGRAM:${mgroup}:${mport}`)} 2>/dev/null`);
 		return (rcm == 0)
@@ -1404,7 +1434,7 @@ function do_test(args) {
 			: { ok: false, detail: `send failed (socat exit ${rcm})` };
 	}
 
-	if (host == '' || port <= 0)
+	if (host == '' || port <= 0 || port > 65535)
 		return { ok: false, detail: 'destination IP and port are required' };
 
 	/* same character whitelist the generator enforces: this string reaches a
@@ -1532,10 +1562,9 @@ function do_rule_log(args) {
 
 	const lines = [];
 	let files = 0;
-	const prefix = sid + '-';
 	for (let i = 0; i < length(names) && files < 32; i++) {
 		const name = names[i];
-		if (substr(name, 0, length(prefix)) != prefix || match(name, /\.log$/) == null)
+		if (!rule_file_match(name, sid, '.log'))
 			continue;
 		const path = `${ERRDIR}/${name}`;
 		const st = fs.stat(path);
@@ -1758,7 +1787,7 @@ function parse_legacy_pair(lt, dt, sid) {
 	if (index(lup, 'OPENSSL-LISTEN:') >= 0)
 		return null;                         /* needs a cert we cannot know */
 	else if (index(lup, 'UNIX-LISTEN:') == 0) {
-		payload = substr(lt, length('UNIX-LISTEN:') + 1);
+		payload = substr(lt, length('UNIX-LISTEN:'));
 		const comma = index(payload, ',');
 		if (comma > 0) payload = substr(payload, 0, comma);
 		if (!path_ok(payload) ||
@@ -1776,7 +1805,7 @@ function parse_legacy_pair(lt, dt, sid) {
 		}
 		if (kind == '')
 			return null;
-		payload = substr(lt, length(kind) + 1);
+		payload = substr(lt, length(kind));
 		const comma = index(payload, ',');
 		if (comma > 0) payload = substr(payload, 0, comma);
 		if (match(payload, /^[0-9]+$/) == null)
@@ -1850,11 +1879,9 @@ function do_pause(args) {	const sid = args?.sid ?? '';
 	/* the engine may be stopped (no run dir at all): create the whole path */
 	shell_rc(SAFE_PATH + 'mkdir -p ' + shellquote(PAUSEDIR));
 	const until = time() + minutes * 60;
-	try {
-		writefile(`${PAUSEDIR}/${sid}`, `${until}\n`);
-	} catch (e) {
-		return { ok: false, detail: `could not write the pause marker: ${e}` };
-	}
+	/* fs.writefile() returns null on failure, it does not throw */
+	if (writefile(`${PAUSEDIR}/${sid}`, `${until}\n`) == null)
+		return { ok: false, detail: 'could not write the pause marker' };
 	shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
 	return { ok: true, sid, until, minutes };
 }
@@ -1863,17 +1890,22 @@ function do_resume(args) {
 	const sid = args?.sid ?? '';
 	if (!sid_ok(sid))
 		return { ok: false, detail: 'bad section id' };
-	try { fs.unlink(`${PAUSEDIR}/${sid}`); } catch (e) { /* not paused */ }
+	let found = false;
+	const rules = read_rules();
+	for (let i = 0; i < length(rules); i++)
+		if (rules[i].sid == sid) { found = true; break; }
+	if (!found)
+		return { ok: false, detail: 'no such rule' };
+	fs.unlink(`${PAUSEDIR}/${sid}`);
 	/* an auto-stopped rule also gets a clean failure counter, or it would be
 	 * parked again on the very next pass */
 	let names = null;
 	try { names = fs.lsdir(STARTSDIR); } catch (e) { names = null; }
 	if (names != null)
 		for (let i = 0; i < length(names); i++)
-			if (substr(names[i], 0, length(sid) + 1) == sid + '-') {
-				try { fs.unlink(`${STARTSDIR}/${names[i]}`); } catch (e) { }
-			}
-	try { fs.unlink(`${AUTOSTOPDIR}/${sid}`); } catch (e) { /* not stopped */ }
+			if (rule_file_match(names[i], sid, ''))
+				fs.unlink(`${STARTSDIR}/${names[i]}`);
+	fs.unlink(`${AUTOSTOPDIR}/${sid}`);
 	shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
 	return { ok: true, sid };
 }

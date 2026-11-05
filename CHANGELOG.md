@@ -14,7 +14,9 @@
 
 * **`firewall_accept` is off for new rules**, and when it is on the rule's
   `src_allow` becomes `src_ip` on the generated accept rule.  Previously the
-  port was open to every source and only socat filtered afterwards.
+  port was open to every source and only socat filtered afterwards.  A rule
+  without the option at all (hand-written or from an older version) is closed
+  too: only an explicit `1` opens a WAN port.
 * **Stopping the service removes its firewall rules.**  They used to stay
   behind, so a port could remain open for whatever bound it next.
 * **Removing the package stops the engine and drops its accept rules.**  The
@@ -26,7 +28,9 @@
   a crafted rule could otherwise make root unlink an arbitrary file.
 * **The updater verifies `sha256sums.<ext>`** from the release before the
   package manager runs anything, and refuses a release without it.  Update
-  state moved from `/tmp` into `/var/run/socat-reforged` (0700).
+  state moved from `/tmp` into `/var/run/socat-reforged-update` (0700), apart
+  from the engine's runtime directory, which the new package's postinst clears
+  while the remaining language packs are still being installed.
 * **TLS target verification is on for new rules**; without a CA file socat uses
   the system trust store (`ca-bundle` is now a dependency).
 * **`update_install` is root-only** in the ACL and `test` moved to the write

@@ -91,10 +91,11 @@ tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-mediu
 .socat-note.ok{color:var(--success-color-medium,#2e7d32);border-left-color:var(--success-color-medium,#2e7d32)}\
 .socat-note.fail{color:var(--error-color-medium,#c62828);border-left-color:var(--error-color-medium,#c62828)}\
 .socat-note.busy{opacity:.75}\
+.socat-dialog-panel{margin-top:.8em;border-top:1px solid var(--border-color-low,rgba(128,128,128,.25));padding-top:.6em}\
 .socat-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4em 1em}\
 .socat-head>h2{flex:1 1 auto;min-width:10em;margin:.5em 0}\
 .socat-upd-box{display:flex;flex-direction:column;align-items:flex-end;gap:.25em;font-size:.85rem;text-align:right;max-width:60%}\
-.socat-upd{background:var(--background-color-high,rgba(41,128,185,.12));border:1px solid var(--primary-color-medium,#2980b9);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.92em}\
+.socat-upd{background:var(--background-color-medium,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-left:3px solid var(--primary-color-medium,#2980b9);padding:12px 16px;border-radius:8px;margin:8px 0;font-size:.92em}\
 .socat-upd-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.6em;margin-top:.5em}\
 .socat-upd-msg{display:inline-block}\
 .socat-upd-msg.ok{color:var(--success-color-medium,#2e7d32)}\
@@ -158,6 +159,28 @@ function modalNote(btn, text, cls) {
 	note.className = 'socat-note' + (cls ? ' ' + cls : '');
 	note.textContent = text;
 	return note;
+}
+
+/* A button inside the per-rule edit dialog must not call ui.showModal():
+ * LuCI keeps exactly one modal, so a second showModal() replaces the edit
+ * dialog and throws away every unsaved change.  When the button lives in a
+ * dialog, render the content in a panel at its bottom instead.  Returns a
+ * function that removes the panel (or closes the modal). */
+function dialogShow(btn, title, kids) {
+	var dlg = (btn && btn.closest) ? btn.closest('.modal') : null;
+	if (!dlg) {
+		ui.showModal(title, kids);
+		return ui.hideModal;
+	}
+	var host = dlg.querySelector('.socat-dialog-panel');
+	if (!host) {
+		host = E('div', { 'class': 'socat-dialog-panel' });
+		dlg.appendChild(host);
+	}
+	host.textContent = '';
+	host.appendChild(E('h5', {}, title));
+	kids.forEach(function(k) { host.appendChild(k); });
+	return function() { host.textContent = ''; };
 }
 
 /* The ucode backend (luci.socat-reforged.uc) reports failures with plain
@@ -239,6 +262,13 @@ function importPortOk(v) {
 		return false;
 	return true;
 }
+function importSinglePortOk(v) {
+	var m = /^([0-9]{1,5})$/.exec(String(v));
+	if (!m)
+		return false;
+	var n = parseInt(m[1], 10);
+	return n >= 1 && n <= 65535;
+}
 function importPathOk(v) { return PATH_RE.test(String(v)) && String(v).indexOf('..') < 0; }
 function importRangeOk(v, lo, hi) {
 	var m = /^([0-9]+)$/.exec(String(v));
@@ -314,15 +344,46 @@ function schedTimeOk(v) {
 		return false;
 	return parseInt(m[1], 10) <= 23 && parseInt(m[2], 10) <= 59;
 }
+/* Read a sibling form field: the live input while the modal is open, the UCI
+ * value otherwise.  The generator fail-closes a partial schedule (days without
+ * both times, or one time without the other), so the form must reject it
+ * instead of saving a rule that silently disappears. */
+function schedFieldVal(sid, opt) {
+	var el = document.querySelector('[name="cbid.socat.' + sid + '.' + opt + '"]');
+	if (el && el.value != null)
+		return String(el.value).trim();
+	var v = uci.get('socat', sid, opt);
+	return (v == null) ? '' : String(v).trim();
+}
+function schedPairOk(sid) {
+	return schedTimeOk(schedFieldVal(sid, 'sched_start')) &&
+	       schedTimeOk(schedFieldVal(sid, 'sched_end'));
+}
 function formSchedDaysOk(sid, b) {
 	var v = (arguments.length > 1) ? b : sid;
-	return schedDaysOk(v) ? true : _('days 1-7, e.g. 1-5 or 6,7');
+	if (!schedDaysOk(v))
+		return _('days 1-7, e.g. 1-5 or 6,7');
+	/* direct calls (tests, importCheck) have no option context */
+	if (this && this.option && String(v ?? '').trim() !== '' && !schedPairOk(sid))
+		return _('schedule needs sched_start and sched_end as HH:MM');
+	return true;
 }
 function formSchedTimeOk(sid, b) {
 	var v = (arguments.length > 1) ? b : sid;
-	if (v == null || v === '')
+	if (v != null && v !== '' && !schedTimeOk(v))
+		return _('time as HH:MM');
+	if (!this || !this.option)
 		return true;
-	return schedTimeOk(v) ? true : _('time as HH:MM');
+	var other = (this.option === 'sched_start') ? 'sched_end' : 'sched_start';
+	if (v != null && v !== '') {
+		if (schedFieldVal(sid, other) === '')
+			return _('schedule needs sched_start and sched_end as HH:MM');
+	}
+	else if (schedFieldVal(sid, other) !== '' ||
+	         schedFieldVal(sid, 'sched_days') !== '') {
+		return _('schedule needs sched_start and sched_end as HH:MM');
+	}
+	return true;
 }
 function formPortOk(sid, b) {
 	var v = (arguments.length > 1) ? b : sid;
@@ -343,6 +404,25 @@ function formUserOk(sid, b) {
 	return (USER_RE.test(String(v)) && String(v).length <= 32)
 		? true : _('valid user name (letters, digits, "_", "-")');
 }
+function formAbsPathOk(sid, b) {
+	var v = (arguments.length > 1) ? b : sid;
+	if (v == null || v === '')
+		return true;
+	return importPathOk(v) ? true : _('dst_unix_path must be an absolute path');
+}
+function formSslPathOk(sid, b) {
+	var v = (arguments.length > 1) ? b : sid;
+	if (v == null || v === '')
+		return true;
+	return importPathOk(v) ? true : _('ssl_cert and ssl_key must be absolute paths');
+}
+function formSocketPathOk(sid, b) {
+	var v = (arguments.length > 1) ? b : sid;
+	if (v == null || v === '')
+		return true;
+	return (importPathOk(v) && /^\/(var\/run|run|tmp)\//.test(String(v)))
+		? true : _('unix_path must be under /var/run, /run or /tmp');
+}
 function importCheck(rule) {
 	if (!rule || typeof rule !== 'object')
 		return _('not an object');
@@ -362,28 +442,39 @@ function importCheck(rule) {
 		return _('bad retry');
 	if (['tcp', 'udp', 'ssl', 'unix'].indexOf(rule.proto) < 0)
 		return _('bad proto');
-	if (rule.proto === 'unix' &&
+	/* A disabled rule is allowed to be incomplete: the template and an
+	 * exported disabled rule have no target yet.  Values that are present are
+	 * still validated, so a typo cannot slip in. */
+	var disabled = (rule.enable === '0');
+	function hasVal(v) { return v != null && v !== ''; }
+	if (rule.proto === 'unix' && (!disabled || hasVal(rule.unix_path)) &&
 	    (!importPathOk(rule.unix_path) || !/^\/(var\/run|run|tmp)\//.test(String(rule.unix_path))))
 		return _('unix_path must be under /var/run, /run or /tmp');
-	if (rule.proto === 'ssl' && (!importPathOk(rule.ssl_cert) || !importPathOk(rule.ssl_key)))
+	if (rule.proto === 'ssl' && (!disabled || hasVal(rule.ssl_cert) || hasVal(rule.ssl_key)) &&
+	    (!importPathOk(rule.ssl_cert) || !importPathOk(rule.ssl_key)))
 		return _('ssl_cert and ssl_key must be absolute paths');
-	if (rule.proto !== 'unix' && !importPortOk(rule.listen_port))
+	if (rule.proto !== 'unix' && (!disabled || hasVal(rule.listen_port)) &&
+	    !importPortOk(rule.listen_port))
 		return _('listen_port must be 1-65535 or a range');
 	if (rule.src_allow != null && rule.src_allow !== '' && !srcAllowOk(rule.src_allow))
 		return _('bad src_allow');
 	if (['tcp4', 'udp4', 'tcp6', 'udp6', 'unix', 'ssl', 'mcast'].indexOf(rule.dest_proto) < 0)
 		return _('bad dest_proto');
-	if (rule.dest_proto === 'unix' && !importPathOk(rule.dst_unix_path))
+	if (rule.dest_proto === 'unix' && (!disabled || hasVal(rule.dst_unix_path)) &&
+	    !importPathOk(rule.dst_unix_path))
 		return _('dst_unix_path must be an absolute path');
 	if (rule.dest_proto !== 'unix' && rule.dest_proto !== 'mcast') {
-		if (!importPortOk(rule.dest_port))
+		if ((!disabled || hasVal(rule.dest_port)) && !importSinglePortOk(rule.dest_port))
 			return _('dest_port must be 1-65535');
-		if (rule.dest_ip == null || !HOST_RE.test(String(rule.dest_ip)))
+		if ((!disabled || hasVal(rule.dest_ip)) &&
+		    (rule.dest_ip == null || !HOST_RE.test(String(rule.dest_ip))))
 			return _('bad dest_ip');
 	}
-	if (rule.dest_proto === 'mcast' && !importPortOk(rule.mcast_dst_port))
+	if (rule.dest_proto === 'mcast' && (!disabled || hasVal(rule.mcast_dst_port)) &&
+	    !importSinglePortOk(rule.mcast_dst_port))
 		return _('mcast_dst_port must be 1-65535');
-	if (rule.dest_proto === 'mcast' && !IPV4_RE.test(String(rule.mcast_dst_group)))
+	if (rule.dest_proto === 'mcast' && (!disabled || hasVal(rule.mcast_dst_group)) &&
+	    !IPV4_RE.test(String(rule.mcast_dst_group)))
 		return _('bad mcast_dst_group');
 	if (rule.mcast_group != null && rule.mcast_group !== '' && !IPV4_RE.test(String(rule.mcast_group)))
 		return _('bad mcast_group');
@@ -923,8 +1014,9 @@ return view.extend({
 	},
 
 	/* ---- who is connected right now ---- */
-	handlePeers: function(sid) {
+	handlePeers: function(sid, btn) {
 		var name = uci.get('socat', sid, 'remarks') || sid;
+		var dismiss = function() {};
 		callPeers(sid).then(function(res) {
 			var kids = [];
 			if (!res || res.ok !== true) {
@@ -952,17 +1044,18 @@ return view.extend({
 					kids.push(E('p', { 'class': 'socat-hint' }, _('Showing the first 200 connections.')));
 			}
 			kids.push(E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
+				E('button', { 'class': 'btn', 'click': function() { dismiss(); } }, [ _('Close') ])
 			]));
-			ui.showModal(_('Connections: %s').format(name), kids);
+			dismiss = dialogShow(btn, _('Connections: %s').format(name), kids);
 		}).catch(function(e) {
 			ui.addNotification(null, E('p', {}, _('Could not read the connections: %s').format(e)));
 		});
 	},
 
 	/* ---- one rule's captured socat stderr -------------------------------- */
-	handleRuleLog: function(sid) {
+	handleRuleLog: function(sid, btn) {
 		var name = uci.get('socat', sid, 'remarks') || sid;
+		var dismiss = function() {};
 		var pre = E('pre', { 'class': 'socat-log' }, _('(loading…)'));
 		var hint = E('div', { 'class': 'socat-hint' }, '');
 		var load = function() {
@@ -986,16 +1079,17 @@ return view.extend({
 				pre.textContent = _('could not read the log: %s').format(e);
 			});
 		};
-		ui.showModal(_('Connection log: %s').format(name), [
+		var kids = [
 			hint,
 			pre,
 			E('div', { 'class': 'cbi-section-actions' }, [
 				E('button', { 'class': 'btn cbi-button', 'click': function() { load(); } }, [ _('Refresh') ])
 			]),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
+				E('button', { 'class': 'btn', 'click': function() { dismiss(); } }, [ _('Close') ])
 			])
-		]);
+		];
+		dismiss = dialogShow(btn, _('Connection log: %s').format(name), kids);
 		return load();
 	},
 
@@ -1058,7 +1152,7 @@ return view.extend({
 			_('Checking which programs hold the listen ports…')));
 		var own = {};
 		((st.rules || [])).forEach(function(r) { if (r.enable && r.listen) own[r.listen] = true; });
-		callPortOwners().then(function(res) {
+		var ownersDone = callPortOwners().then(function(res) {
 			var seenP = {};
 			var clash = ((res && res.owners) || []).filter(function(o) {
 				if (seenP[o.port]) return false;
@@ -1107,7 +1201,7 @@ return view.extend({
 				});
 			});
 		});
-		return chain.then(function() {
+		return Promise.all([ ownersDone, chain ]).then(function() {
 			if (!targets.length)
 				tests.appendChild(E('div', { 'class': 'socat-hint' }, _('No enabled rule has a testable target.')));
 			tests.appendChild(E('div', { 'class': 'socat-hint' },
@@ -1211,15 +1305,16 @@ return view.extend({
 		};
 
 		if (r && (r.status === 'paused' || r.status === 'stopped')) {
-			ui.showModal(_('Resume this rule?'), [
+			var dismissR = function() {};
+			dismissR = dialogShow(btn, _('Resume this rule?'), [
 				E('p', {}, r.status === 'stopped'
 					? _('The engine stopped this rule after %d failed start(s). Fix the rule first, or resume it to try again.').format(r.autostop || 0)
 					: _('The listener and its WAN port come back immediately.')),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
+					E('button', { 'class': 'btn', 'click': function() { dismissR(); } }, [ _('Cancel') ]),
 					' ',
 					E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
-						ui.hideModal();
+						dismissR();
 						modalNote(btn, _('Resuming…'), 'busy');
 						callRuleResume(sid).then(function(res) {
 							if (!res || res.ok !== true)
@@ -1237,19 +1332,20 @@ return view.extend({
 		}
 
 		var input = E('input', { 'type': 'number', 'min': '1', 'max': '10080', 'value': '30', 'style': 'width:8em' });
-		ui.showModal(_('Pause this rule'), [
+		var dismissP = function() {};
+		dismissP = dialogShow(btn, _('Pause this rule'), [
 			E('p', {}, _('Stop this rule for a while: its listener and WAN port are closed, and it comes back on its own.')),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Minutes')),
 				E('div', { 'class': 'cbi-value-field' }, [ input ])
 			]),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
+				E('button', { 'class': 'btn', 'click': function() { dismissP(); } }, [ _('Cancel') ]),
 				' ',
 				E('button', { 'class': 'btn cbi-button-negative', 'click': function() {
 					var m = parseInt(input.value, 10) || 0;
 					if (m < 1 || m > 10080) { input.focus(); return; }
-					ui.hideModal();
+					dismissP();
 					modalNote(btn, _('Pausing…'), 'busy');
 					callRulePause(sid, m).then(function(res) {
 						if (!res || res.ok !== true)
@@ -1570,6 +1666,9 @@ return view.extend({
 			return self._upd;
 		}).catch(function(e) {
 			self._updBusy = false;
+			/* a transient failure (no WAN yet, GitHub hiccup) would otherwise
+			 * suppress the automatic check for the whole six-hour window */
+			self._updChecked = Date.now() - UPDATE_RECHECK_MS + UPDATE_RETRY_MS;
 			if (btn)
 				btn.disabled = false;
 			self.setUpdateMsg(_('update check failed: %s').format(e), 'fail');
@@ -1714,38 +1813,37 @@ return view.extend({
 		var c = st.counts || null;
 		var es = st.engine || {};
 
-		var tiles = E('div', { 'class': 'socat-tiles' }, [
-			E('div', { 'class': 'socat-tile' }, [
-				E('div', { 'class': 'v ' + (es.running ? 'socat-up' : 'socat-down'), 'id': 'socat-t-engine' }, es.running ? _('running') : _('stopped')),
-				E('div', { 'class': 'l' }, _('Engine')),
-				E('div', { 'class': 's', 'id': 'socat-t-engine-age' }, '')
+		/* one status line instead of four cards: the rule table is the subject
+		 * of this page, so the engine summary has to stay out of its way */
+		var strip = E('div', { 'class': 'socat-strip' }, [
+			E('div', { 'class': 'socat-cell' }, [
+				E('span', { 'class': 'v ' + (es.running ? 'socat-up' : 'socat-down'), 'id': 'socat-t-engine' }, es.running ? _('running') : _('stopped')),
+				E('span', { 'class': 'l' }, _('Engine'))
 			]),
-			E('div', { 'class': 'socat-tile' }, [
-				E('div', { 'class': 'v', 'id': 'socat-t-listening' }, (c ? c.listening : 0) + ' / ' + (c ? c.total : 0)),
-				E('div', { 'class': 'l' }, _('Listening now / total'))
+			E('div', { 'class': 'socat-cell' }, [
+				E('span', { 'class': 'v', 'id': 'socat-t-listening' }, (c ? c.listening : 0) + ' / ' + (c ? c.total : 0)),
+				E('span', { 'class': 'l' }, _('Listening now / total'))
 			]),
-			E('div', { 'class': 'socat-tile', 'title': _('Active TCP connections across all forwards') }, [
-				E('div', { 'class': 'v', 'id': 'socat-t-conns' }, String(st.connections || 0)),
-				E('div', { 'class': 'l' }, _('Connections'))
+			E('div', { 'class': 'socat-cell', 'title': _('Active TCP connections across all forwards') }, [
+				E('span', { 'class': 'v', 'id': 'socat-t-conns' }, String(st.connections || 0)),
+				E('span', { 'class': 'l' }, _('Connections'))
 			]),
-			E('div', { 'class': 'socat-tile', 'title': _('socat processes: one listener per rule plus a forked child per active connection') }, [
-				E('div', { 'class': 'v', 'id': 'socat-t-procs' }, String(es.workers || 0)),
-				E('div', { 'class': 'l' }, _('socat processes'))
+			E('div', { 'class': 'socat-cell', 'title': _('socat processes: one listener per rule plus a forked child per active connection') }, [
+				E('span', { 'class': 'v', 'id': 'socat-t-procs' }, String(es.workers || 0)),
+				E('span', { 'class': 'l' }, _('socat processes'))
+			]),
+			E('div', { 'class': 'socat-strip-note', 'id': 'socat-t-engine-age' }, ''),
+			E('div', { 'class': 'socat-strip-actions' }, [
+				E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': ui.createHandlerFn(this, 'handleStart') }, [ _('Start') ]),
+				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'handleStop') }, [ _('Stop') ]),
+				E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleRestart') }, [ _('Restart') ]),
+				E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleDiagnose') }, [ _('Diagnose') ])
 			])
 		]);
 
 		var card = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('Engine status')),
-			tiles,
-			E('div', { 'class': 'cbi-section-actions' }, [
-				E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': ui.createHandlerFn(this, 'handleStart') }, [ _('Start') ]),
-				' ',
-				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'handleStop') }, [ _('Stop') ]),
-				' ',
-				E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleRestart') }, [ _('Restart') ]),
-				' ',
-				E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleDiagnose') }, [ _('Diagnose') ])
-			]),
+			strip,
 			E('div', { 'class': 'socat-hint' }, _('Config changes are applied on Save & Apply (the engine is restarted automatically).'))
 		]);
 
@@ -1785,8 +1883,8 @@ return view.extend({
 
 		var toolbar = E('div', { 'class': 'socat-toolbar' }, [
 			search, chips,
-			/* outlined accent buttons: visually distinct from the engine
-			 * controls above (green Start / red Stop / grey Restart) */
+			/* quiet outlined buttons: the accent belongs to the rule table and
+			 * the live status, not to four secondary actions */
 			E('button', { 'class': 'btn cbi-button socat-io', 'click': ui.createHandlerFn(this, 'handlePreset') }, [ _('Add from template') ]),
 			E('button', { 'class': 'btn cbi-button socat-io', 'click': ui.createHandlerFn(this, 'handleImport') }, [ _('Import') ]),
 			E('button', { 'class': 'btn cbi-button socat-io', 'click': ui.createHandlerFn(this, 'handleMigrate') }, [ _('Migrate old forwards') ]),
@@ -1809,6 +1907,31 @@ return view.extend({
 		 * this only suppresses that row. */
 		s.nodescriptions = true;
 
+		/* status leads the table: the first thing an operator scans for is
+		 * which forward is down, not its name */
+		/* table-only: live status (+ active connection count) */
+		o = s.option(form.DummyValue, '_status', _('Status'));
+		o.modalonly = false;
+		o.cfgvalue = function(section_id) {
+			var st = self.statFor(section_id);
+			return st.cls === 'socat-up' ? '1 listening' : (st.cls === 'socat-warn' ? '2 partial' : (st.cls === 'socat-down' ? '3 down' : '4 disabled'));
+		};
+		o.textvalue = function(section_id) {
+			var r = self.statFor(section_id);
+			var kids = [ r.dot + ' ' + r.label ];
+			if (r.conns > 0) {
+				var cb = E('span', { 'class': 'conns socat-conns', 'title': _('Show connections') }, '· ' + r.conns);
+				cb.addEventListener('click', L.bind(function(ev) {
+					ev.stopPropagation();
+					this.handlePeers(section_id);
+				}, self));
+				kids.push(cb);
+			}
+			if (r.error)
+				kids.push(E('div', { 'class': 'socat-reason', 'title': r.error }, '⚠ ' + r.error));
+			return E('span', { 'id': 'socat-st-' + section_id, 'class': 'socat-st ' + r.cls }, kids);
+		};
+
 		o = s.option(form.Value, 'remarks', _('Name'));
 		o.placeholder = _('e.g. RTMP');
 
@@ -1822,6 +1945,7 @@ return view.extend({
 		o = s.option(form.Value, 'unix_path', _('Unix socket path'));
 		o.placeholder = '/var/run/socat.sock';
 		o.datatype = 'filepath';
+		o.validate = formSocketPathOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'unix');
@@ -1983,7 +2107,7 @@ return view.extend({
 		o.write = function() {};
 		o.remove = function() {};
 		o.onclick = L.bind(function(ev, section_id) {
-			this.handlePeers(section_id);
+			this.handlePeers(section_id, ev && ev.currentTarget);
 		}, this);
 
 		o = s.option(form.Button, '_pause', _('Pause'));
@@ -2003,7 +2127,7 @@ return view.extend({
 		o.write = function() {};
 		o.remove = function() {};
 		o.onclick = L.bind(function(ev, section_id) {
-			this.handleRuleLog(section_id);
+			this.handleRuleLog(section_id, ev && ev.currentTarget);
 		}, this);
 
 		/* modal-only: destination details */
@@ -2197,6 +2321,7 @@ return view.extend({
 		o = s.option(form.Value, 'dst_unix_path', _('Unix socket target'));
 		o.placeholder = '/var/run/backend.sock';
 		o.datatype = 'filepath';
+		o.validate = formAbsPathOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('dest_proto', 'unix');
@@ -2204,6 +2329,7 @@ return view.extend({
 		o = s.option(form.Value, 'ssl_cert', _('TLS certificate'));
 		o.placeholder = '/etc/ssl/certs/server.pem';
 		o.datatype = 'filepath';
+		o.validate = formSslPathOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'ssl');
@@ -2212,6 +2338,7 @@ return view.extend({
 		o = s.option(form.Value, 'ssl_key', _('TLS private key'));
 		o.placeholder = '/etc/ssl/private/server.key';
 		o.datatype = 'filepath';
+		o.validate = formSslPathOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'ssl');
@@ -2226,6 +2353,7 @@ return view.extend({
 		o = s.option(form.Value, 'ssl_cafile', _('CA certificate'));
 		o.placeholder = '/etc/ca.pem';
 		o.datatype = 'filepath';
+		o.validate = formSslPathOk;
 		o.modalonly = true;
 		o.depends('dest_proto', 'ssl');
 		o.depends('ssl_verify', '1');

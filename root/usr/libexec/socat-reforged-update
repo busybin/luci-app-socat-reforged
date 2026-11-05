@@ -7,11 +7,15 @@
 # installed package restarts rpcd, which would kill the ubus call that started
 # this job, so the progress has to go somewhere the page can poll:
 #
-#   /var/run/socat-reforged/update.state  one line: running <pid>
-#                                                | ok <version>
-#                                                | fail <reason>
-#   /var/run/socat-reforged/update.log    whatever the downloader and the
-#                                         package manager printed
+#   /var/run/socat-reforged-update/update.state  one line: running <pid>
+#                                                       | ok <version>
+#                                                       | fail <reason>
+#   /var/run/socat-reforged-update/update.log    whatever the downloader and
+#                                                the package manager printed
+#
+# The directory is deliberately separate from /var/run/socat-reforged: the new
+# package's postinst runs `socat-boot.sh cleanup`, which removes the engine's
+# runtime directory while this job is still installing the language packs.
 #
 # Usage: socat-reforged-update <sha256sums-url> <url> [<url> ...]
 #   The first argument is the release's checksum file; every other file is
@@ -19,7 +23,7 @@
 #   package must be passed first: the Chinese language package depends on it.
 set -u
 
-STATE_DIR=/var/run/socat-reforged
+STATE_DIR=/var/run/socat-reforged-update
 STATE=$STATE_DIR/update.state
 LOG=$STATE_DIR/update.log
 VERF=/usr/libexec/socat-reforged-version
@@ -93,11 +97,13 @@ done
 # The postinst that runs at the end restarts procd, rpcd and the engine, so the
 # session that called us dies long before this script does -- everything the
 # package manager prints goes to the log instead of to that dead pipe.
+installed=0
 if command -v apk >/dev/null 2>&1; then
 	for f in $FILES; do
 		case "$f" in *.apk) ;; *) continue ;; esac
 		log "installing ${f##*/}"
 		apk add --allow-untrusted "$f" >> "$LOG" 2>&1 || die "package installation failed: ${f##*/}"
+		installed=$((installed + 1))
 	done
 elif command -v opkg >/dev/null 2>&1; then
 	for f in $FILES; do
@@ -107,10 +113,12 @@ elif command -v opkg >/dev/null 2>&1; then
 			log "opkg refused it, retrying with --force-reinstall"
 			opkg install --force-reinstall "$f" >> "$LOG" 2>&1 || die "package installation failed: ${f##*/}"
 		fi
+		installed=$((installed + 1))
 	done
 else
 	die 'no package manager (apk or opkg) found'
 fi
+[ "$installed" -gt 0 ] || die 'the release has no package for this system'
 
 V=$(sed -n 's/^PKG_VERSION=//p' "$VERF" 2>/dev/null | head -1)
 log "done${V:+ (installed $V)}"
