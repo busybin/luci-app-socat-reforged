@@ -1523,3 +1523,15 @@ msgstr "запусков: %d"
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
 msgid "Traffic"
 msgstr "Трафик"
+
+msgid "destination contains invalid characters"
+msgstr "Назначение содержит недопустимые символы"
+
+msgid "connected to the socket"
+msgstr "Подключено к сокету"
+
+msgid "multicast datagram sent (no handshake to verify)"
+msgstr "Мультикастовый датаграмма отправлена (нет подтверждения)"
+
+msgid "Could not save changes: %s"
+msgstr "Не удалось сохранить изменения: %s"

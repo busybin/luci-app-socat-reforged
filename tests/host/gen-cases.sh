@@ -590,7 +590,7 @@ run_gen ''
 check 'tls listener + tls dial' 't/ssltcp ' "$(kinds)"
 check 'tls listener carries cert+key' 1 "$(cmdgrep 1 'OPENSSL-LISTEN:8443,pf=ip4,cert=/etc/luci-cert.pem,key=/etc/luci-key.pem')"
 check 'tls listener does not demand a client certificate' 1 "$(cmdgrep 1 'key=/etc/luci-key.pem,verify=0,fork')"
-check 'tls dial defaults to verify=0' 1 "$(cmdgrep 1 'OPENSSL:10.0.0.7:443,verify=0')"
+check 'tls dial defaults to verify=1 when ssl_verify is missing' 1 "$(cmdgrep 1 'OPENSSL:10.0.0.7:443,verify=1')"
 check 'tls opens the firewall as tcp' 'tcp:8443 ' "$(fwls)"
 
 # ---- socat's OPENSSL-LISTEN is IPv4-only -----------------------------------
@@ -1255,7 +1255,7 @@ socat.u3.dest_port=80
 socat.u3.firewall_accept=1
 FIX
 run_gen "$V6"
-check 'ssl_verify without a CA file verifies against the system store' 1 "$(cmdgrep 1 'OPENSSL:10.0.0.9:443,verify=1')"
+check 'ssl_verify uses the system store (explicit 1 and missing)' 2 "$(cmdgrep 1 'OPENSSL:10.0.0.9:443,verify=1')"
 check '...and carries no cafile option' 0 "$(cut -f5 "$WORK/out.des" | grep -c 'verify=1,cafile=')"
 has 'a v6 listen_addr on a TLS rule is reported' \
 	'v2:listen_addr is ignored on a TLS listener (IPv4 only)' "$(warns)"
@@ -1440,6 +1440,35 @@ socat.a.dest_ip=10.0.0.9
 socat.a.dest_port=80
 '
 
+
+# ---- design regressions: allowlist and firewall must follow real listeners ---
+cat > "$WORK/in.show" <<'FIX'
+socat.udpsrc=config
+socat.udpsrc.proto=udp
+socat.udpsrc.listen_port=65123
+socat.udpsrc.dest_proto=udp4
+socat.udpsrc.dest_ip=10.0.0.9
+socat.udpsrc.dest_port=53
+socat.udpsrc.src_allow=2001:db8::/32
+socat.udpsrc.firewall_accept=1
+FIX
+run_gen "$V6"
+check 'a v6-only allowlist starts no IPv4 UDP listener' 0 "$(kinds | grep -c 'udpsrc/udp ' || true)"
+check 'a v6-only allowlist still starts the IPv6 listener' 1 "$(kinds | grep -c 'udpsrc/udp6 ' || true)"
+check 'no IPv4 listener means no IPv4 firewall source' '-' "$(awk -F'\t' '$1=="udp" && $2=="65123"{print $3}' "$WORK/out.fw")"
+
+cat > "$WORK/in.show" <<'FIX'
+socat.no6=config
+socat.no6.proto=tcp
+socat.no6.listen_port=65124
+socat.no6.dest_proto=tcp4
+socat.no6.dest_ip=10.0.0.9
+socat.no6.dest_port=80
+socat.no6.family=6
+socat.no6.firewall_accept=1
+FIX
+run_gen ''
+check 'a rule with no listener opens no firewall port' '' "$(cat "$WORK/out.fw")"
 
 # The engine on the router runs this generator with BusyBox awk, which is not
 # byte-identical to gawk/mawk in its regex handling.  So the entire suite runs

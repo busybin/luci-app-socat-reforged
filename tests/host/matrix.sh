@@ -246,6 +246,9 @@ while IFS='	' read -r sid kind port key cmd; do
 	esac
 done < "$WORK/des"
 
+check "both halves of the dual-stack rule were captured" 1 \
+	"$([ -n "$pair_tcp" ] && [ -n "$pair_tcp6" ] && echo 1 || echo 0)"
+
 # --- the whole rule at once -------------------------------------------------
 # On a router the v4 and the v6 listener of one rule run at the same time, so
 # the matrix has to run them together too.  socat 1.8.0.0 (Ubuntu 24.04,

@@ -58,13 +58,13 @@ define Package/luci-app-socat-reforged/postinst
 	if [ -f /etc/init.d/socat ] && grep -q socat-boot.sh /etc/init.d/socat 2>/dev/null; then
 		/etc/init.d/socat stop >/dev/null 2>&1
 		/etc/init.d/socat disable >/dev/null 2>&1
-		rm -f /etc/rc.d/S*socat /etc/rc.d/K*socat
+		rm -f /etc/rc.d/S??socat /etc/rc.d/K??socat
 		mkdir -p /etc/socat-reforged-backup 2>/dev/null
 		cp -p /etc/init.d/socat /etc/socat-reforged-backup/init.d.socat.$$(date +%Y%m%d-%H%M%S) 2>/dev/null
 		ls -1t /etc/socat-reforged-backup/init.d.socat.* 2>/dev/null | tail -n +6 | while read -r b; do rm -f "$$b"; done
 		rm -f /etc/init.d/socat
+		ubus call service delete '{"name":"socat"}' >/dev/null 2>&1
 	fi
-	ubus call service delete '{"name":"socat"}' >/dev/null 2>&1
 	ubus call service delete '{"name":"socat-reforged"}' >/dev/null 2>&1
 	# wait for the old loop, then restart and check a new one really came up:
 	# procd swallows a start issued while it is still tearing the old instance

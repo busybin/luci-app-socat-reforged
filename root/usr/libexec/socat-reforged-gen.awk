@@ -27,6 +27,11 @@
 #   udp + mcast_group    : join a multicast group (ip-add-membership)
 #   tcp4 + proxy         : SOCKS4a / HTTP CONNECT (the only proxy target)
 
+# Which families actually produced a listener for the current port.
+# The firewall line is published from these flags, never the other way round.
+EMIT4 = 0
+EMIT6 = 0
+
 function unq(v,  p) {
 	if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
 		v = substr(v, 2, length(v) - 2)
@@ -228,6 +233,8 @@ function emit(sid, kind, port, cmd,  key) {
 	key = cmd
 	gsub(/ /, "", key)
 	print sid "\t" kind "\t" port "\t" key "\t" cmd > desf
+	if (kind == "tcp" || kind == "ssltcp" || kind == "udp") EMIT4 = 1
+	if (kind == "tcp6" || kind == "udp6") EMIT6 = 1
 }
 
 # Global socat options go before the two addresses:
@@ -356,6 +363,7 @@ END {
 		ukey    = V[sid, "ssl_key"]
 		ucafile = V[sid, "ssl_cafile"]
 		uverify = V[sid, "ssl_verify"]
+		if (uverify == "") uverify = "1"   # documented default: verify the target
 		upath   = V[sid, "unix_path"]
 		dupath  = V[sid, "dst_unix_path"]
 		# multicast
@@ -449,6 +457,8 @@ END {
 		if (!ok_flag(syslog))              { warn(sid, "bad system_log, skip"); continue }
 		if (!ok_flag(kalive))              { warn(sid, "bad keepalive, skip"); continue }
 		if (laddr != "" && !ok_host(laddr)) { warn(sid, "bad listen_addr, skip"); continue }
+		if (laddr ~ /:/ && fam != "6" && (proto == "tcp" || proto == "udp"))
+			warn(sid, "listen_addr is IPv6-only - the IPv4 listener stays on the wildcard")
 		if (uuser != "" && !ok_user(uuser)) { warn(sid, "bad user, skip"); continue }
 		if (rtry != "" && !ok_uint(rtry, 0, 3600)) { warn(sid, "bad retry, skip"); continue }
 		# validated here, not only inside the multicast-receive branch: on a
@@ -456,6 +466,7 @@ END {
 		# that branch is not taken when no group is joined
 		if (mcif != "" && !ok_name(mcif))  { warn(sid, "bad mcast_iface, skip"); continue }
 		if (!ok_flag(ra))                  { warn(sid, "bad reuseaddr, skip"); continue }
+		if (!ok_flag(fa))                  { warn(sid, "bad firewall_accept, treating as 0"); fa = "0" }
 		if (!ok_flag(uverify))             { warn(sid, "bad ssl_verify, skip"); continue }
 		if (!ok_flag(mcloop))              { warn(sid, "bad mcast_loop, skip"); continue }
 		if (backlog != "" && !ok_uint(backlog, 1, 65535)) { warn(sid, "bad backlog, skip"); continue }
@@ -698,6 +709,7 @@ END {
 		}
 
 		for (lp = LP_FROM; lp <= LP_TO; lp++) {
+			EMIT4 = 0; EMIT6 = 0
 			if (proto == "unix") {
 				# no port at all: one listener on the socket path, then done.
 				# The engine removes a stale socket (kill -9 leaves one) and
@@ -747,7 +759,7 @@ END {
 						emit(sid, "udp", lp, build_cmd("UDP4-RECVFROM:" lp MC_RECV ",fork" USR SRC4 " " DIAL))
 				}
 				else {
-					if (fam != "6")
+					if (fam != "6" && V4OK)
 						# ",pf=ip4" is not decoration: socat 1.8.0.0 (Ubuntu 24.04,
 						# Debian 13) refuses a bare "UDP-LISTEN:port" with
 						# "xioopen_ipdgram_listen(): unknown address family 0", while
@@ -767,10 +779,12 @@ END {
 			# reaches this line: it opens no port on the wire)
 			# Missing firewall_accept means "do not open the WAN": the UI
 			# writes 0 explicitly, so only an explicit 1 may open a port.
-			if (fa == "1")
-				print ((proto == "ssl") ? "tcp" : proto) "\t" lp "\t" \
-					(SRC4F == "" ? "-" : substr(SRC4F, 2)) "\t" \
-					(SRC6F == "" ? "-" : substr(SRC6F, 2)) > fwf
+		# A firewall port without a listener is a hole, not a convenience:
+		# publish only the families that really got a listener this port.
+		if (fa == "1" && (EMIT4 || EMIT6))
+			print ((proto == "ssl") ? "tcp" : proto) "\t" lp "\t" \
+				(!EMIT4 || SRC4F == "" ? "-" : substr(SRC4F, 2)) "\t" \
+				(!EMIT6 || SRC6F == "" ? "-" : substr(SRC6F, 2)) > fwf
 		}
 		# joining a multicast group needs IGMP accepted on the WAN zones
 		if (mcgrp != "" && fa == "1")

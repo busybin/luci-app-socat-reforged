@@ -1523,3 +1523,15 @@ msgstr "%d 回起動"
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
 msgid "Traffic"
 msgstr "トラフィック"
+
+msgid "destination contains invalid characters"
+msgstr "宛先に無効な文字が含まれています"
+
+msgid "connected to the socket"
+msgstr "ソケットに接続しました"
+
+msgid "multicast datagram sent (no handshake to verify)"
+msgstr "マルチキャスト データグラムを送信しました（確認するハンドシェイクはありません）"
+
+msgid "Could not save changes: %s"
+msgstr "変更を保存できませんでした: %s"

@@ -81,6 +81,8 @@ echo "stamped $VER ($PKG_VER / $BUILD)"
 
 # --- outgoing engine + its service (self-contained) ---
 TS=$(date +%Y%m%d-%H%M%S)
+# Validate before installing: a broken engine must never reach /etc at all.
+sh -n "$HERE/root/etc/socat-boot.sh" || { echo 'FATAL: new engine failed its syntax check'; exit 1; }
 [ -f /etc/socat-boot.sh ] && cp -p /etc/socat-boot.sh "/etc/socat-boot.sh.bak.$TS"
 # installs are idempotent and repeatable; keep only the 5 most recent backups
 ls -1t /etc/socat-boot.sh.bak.* 2>/dev/null | tail -n +6 | while read -r b; do rm -f "$b"; done
@@ -88,7 +90,10 @@ if inst root/etc/socat-boot.sh /etc/socat-boot.sh 755 && sh -n /etc/socat-boot.s
   echo "engine syntax OK (backup: $TS)"
 else
   echo "FATAL: new engine failed its syntax check; restoring the backup"
-  [ -f "/etc/socat-boot.sh.bak.$TS" ] && cp -p "/etc/socat-boot.sh.bak.$TS" /etc/socat-boot.sh
+  if [ -f "/etc/socat-boot.sh.bak.$TS" ]; then
+    rtmp="/etc/socat-boot.sh.tmp.$$"
+    cp -p "/etc/socat-boot.sh.bak.$TS" "$rtmp" && chmod 755 "$rtmp" && mv -f "$rtmp" /etc/socat-boot.sh
+  fi
   exit 1
 fi
 inst root/etc/init.d/socat-reforged /etc/init.d/socat-reforged 755
@@ -111,7 +116,7 @@ fi
 if [ -f /etc/init.d/socat ] && grep -q 'socat-boot.sh' /etc/init.d/socat 2>/dev/null; then
   /etc/init.d/socat stop >/dev/null 2>&1 || true
   /etc/init.d/socat disable >/dev/null 2>&1 || true
-  rm -f /etc/rc.d/S*socat /etc/rc.d/K*socat 2>/dev/null || true
+  rm -f /etc/rc.d/S??socat /etc/rc.d/K??socat 2>/dev/null || true
   # keep the old script out of /etc/init.d (so nothing can restart it) and out
   # of /root (which filled up with one copy per install); prune to 5 like the
   # engine backups

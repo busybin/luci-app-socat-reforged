@@ -384,7 +384,7 @@ global.view = { extend: (def) => { function V() {} V.prototype = def; return V; 
 		if (!/\b(detail|error)\s*:/.test(line))
 			return;
 		/* a ternary may put the two messages on the next line */
-		const win = [line, bl[i + 1] || ''].join('\n');
+		const win = [line, /\b(detail|error)\s*:\s*$/.test(line) ? (bl[i + 1] || '') : ''].join('\n');
 		const keep = (m) => m.length >= 8 && /^[A-Za-z]/.test(m) && /\s/.test(m) && /[a-z]/.test(m);
 		for (const m of win.matchAll(/'([^'\n]*)'/g)) if (keep(m[1])) msgs.add(m[1]);
 		for (const m of win.matchAll(/`([^`\n]*)`/g)) if (keep(m[1])) msgs.add(m[1]);

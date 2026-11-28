@@ -271,6 +271,7 @@ printf "socat.fssl.ssl_cert='/etc/ssl/c.pem'\n" >> "$WORK/in.show"
 printf "socat.fssl.ssl_key='/etc/ssl/k.pem'\n" >> "$WORK/in.show"
 printf 'socat.fssl.dest_proto=ssl\nsocat.fssl.dest_ip=10.0.0.9\nsocat.fssl.dest_port=443\n' >> "$WORK/in.show"
 
+: > "$WORK/fw"   # the engine pre-creates this before awk; mimic it
 set +e
 awk -v ipv6="2001:db8:1::55" -v socat=/usr/bin/socat \
 	-v desf="$WORK/des" -v warnf="$WORK/warn" -v fwf="$WORK/fw" \
