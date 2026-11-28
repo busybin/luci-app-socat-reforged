@@ -85,9 +85,12 @@ function shellquote(s) {
 	return "'" + replace(s ?? '', "'", "'\\''") + "'";
 }
 
-/* int() yields NaN for garbage; this returns 0 instead */
+/* int() swallows trailing garbage ("1,sp=1" -> 1): require a whole number. */
 function to_int(v) {
-	const n = int(v);
+	const t = String(v ?? '');
+	if (match(t, /^-?[0-9]+$/) == null)
+		return 0;
+	const n = int(t);
 	return (n == null || n !== n) ? 0 : n;
 }
 
@@ -559,17 +562,11 @@ function host_ok(s) {
 /* section ids become file names (pause markers), so keep them to the same
  * character set the generator/engine accept. */
 function sid_ok(s) {
-	if (s == null || s == '' || length(s) > 64)
+	if (s == null || length(s) > 64)
 		return false;
-	for (let i = 0; i < length(s); i++) {
-		const c = substr(s, i, 1);
-		const ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		           (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' ||
-		           c == '@' || c == '[' || c == ']';
-		if (!ok)
-			return false;
-	}
-	return true;
+	/* exactly the generator's ok_secid(): name or "@config[n]" */
+	return match(s, /^[A-Za-z0-9_.-]+$/) != null ||
+	       match(s, /^@[A-Za-z0-9_]+\[[0-9]+\]$/) != null;
 }
 
 /* The engine names its per-listener files "<sid>-<kind>-<port>" (and
@@ -1053,6 +1050,7 @@ const UPDATE_DIR     = '/var/run/socat-reforged-update';
 const UPDATE_STATE   = UPDATE_DIR + '/update.state';
 const UPDATE_LOG     = UPDATE_DIR + '/update.log';
 const UPDATE_CACHE   = UPDATE_DIR + '/update-cache.json';
+const UPDATE_LOCK    = UPDATE_DIR + '/install.lock';
 const UPDATE_TMP     = UPDATE_DIR + '/release.json';
 const RELEASE_API    = 'https://api.github.com/repos/busybin/luci-app-socat-reforged/releases/latest';
 const RELEASE_PAGE   = 'https://github.com/busybin/luci-app-socat-reforged/releases';
@@ -1072,7 +1070,7 @@ function update_dir_ready() {
  * each file against the release's sha256sums before installing it as root.
  */
 function update_supported() {
-	return fs.access(UPDATE_SCRIPT) != null;
+	return !!fs.access(UPDATE_SCRIPT);
 }
 
 /* PKG_VERSION out of the stamp install.sh / the package postinst wrote. */
@@ -1359,6 +1357,27 @@ function do_update_status() {
 
 /* The package manager installs whatever we hand it as root, so only accept
  * assets from this repository's own release download path. */
+/* An atomic directory lock: reading the state file and then checking a pid
+ * leaves a window in which two callers can both start a root package install. */
+function take_update_lock() {
+	if (shell_rc(SAFE_PATH + 'mkdir ' + shellquote(UPDATE_LOCK) + ' 2>/dev/null') == 0)
+		return true;
+	/* A lock without a numeric pid is fresh (the helper has not written it
+	 * yet) and must be treated as busy.  Only a recorded, dead pid is stale. */
+	const raw = trim(readfile(UPDATE_LOCK + '/pid') ?? '');
+	if (match(raw, /^[0-9]+$/) == null)
+		return false;
+	const holder = to_int(raw);
+	if (holder <= 0 || fs.stat('/proc/' + holder) != null)
+		return false;
+	shell_rc(SAFE_PATH + 'rm -rf ' + shellquote(UPDATE_LOCK));
+	return shell_rc(SAFE_PATH + 'mkdir ' + shellquote(UPDATE_LOCK) + ' 2>/dev/null') == 0;
+}
+
+function release_update_lock() {
+	shell_rc(SAFE_PATH + 'rm -rf ' + shellquote(UPDATE_LOCK));
+}
+
 function update_url_ok(url) {
 	if (type(url) != 'string')
 		return false;
@@ -1405,8 +1424,14 @@ function do_update_install() {
 	 * spawn: an early claim left a permanent "running 0" state behind when a
 	 * later URL check failed.  The tiny gap is covered by the helper's own
 	 * write, and a second caller is refused once that file exists. */
-	if (writefile(UPDATE_STATE, 'running 0') == null)
+	/* Claim the slot only after every check passed; the helper takes over
+	 * this lock and releases it when the package install finishes. */
+	if (!take_update_lock())
+		return { ok: false, error: 'an update is already running' };
+	if (writefile(UPDATE_STATE, 'running 0') == null) {
+		release_update_lock();
 		return { ok: false, error: 'the update state directory is not writable' };
+	}
 
 	/* setsid: the new package's postinst restarts rpcd, which must not take
 	 * the install down with it */
@@ -1414,6 +1439,7 @@ function do_update_install() {
 	const rc = shell_rc(`${SAFE_PATH}${pre}${shellquote(UPDATE_SCRIPT)} ${join(' ', urls)} >/dev/null 2>&1 &`);
 	if (rc != 0) {
 		writefile(UPDATE_STATE, 'fail the update helper could not be started\n');
+		release_update_lock();
 		return { ok: false, error: 'the update helper could not be started', detail: `exit ${rc}` };
 	}
 

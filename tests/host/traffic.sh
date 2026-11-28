@@ -121,5 +121,5 @@ fi
 check "generated env has no absolute repo path" 0 "$(grep -c 'github-repos' "$WORK/env.sh" || true)"
 check "generated call log has no machine path" 0 "$(grep -c '/root/' "$WORK/nft.calls" || true)"
 
-summary "traffic counters" > "$WORK/out"
-cat "$WORK/out"
+rm -rf "$WORK"
+summary "traffic counters"

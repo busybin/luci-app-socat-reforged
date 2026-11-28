@@ -82,6 +82,17 @@ write_alive_mark() {
 	printf '%s %s\n' "$$" "$st" > "$ALIVE_MARK" 2>/dev/null
 }
 
+# Every entry that can start listeners must pass this.  A one-shot reconcile
+# after Stop must not revive forwards without a supervising loop.
+engine_alive() {
+	local p st cur
+	read -r p st < "$ALIVE_MARK" 2>/dev/null || return 1
+	[ -n "$p" ] && [ -n "$st" ] || return 1
+	cur=$(proc_starttime "$p" 2>/dev/null) || return 1
+	[ "$cur" = "$st" ] || return 1
+	kill -0 "$p" 2>/dev/null
+}
+
 AWK_BIN=$(find_bin awk)
 IP_BIN=$(find_bin ip)
 UCI_BIN=$(find_bin uci)
@@ -782,17 +793,16 @@ reconcile_pass() {
 	# Stop listeners that are no longer wanted (only ever our own), plus the
 	# unmarked leftovers of an older engine version, which we then replace
 	# with a properly marked worker.
-	remarked=0
 	while IFS="$TAB" read -r pid key m; do
 		[ -n "$pid" ] || continue
 		kill_it=0
 		case "$DES_KEYS" in
 			*" $key "*)
-				# wanted: keep ours, replace an unmarked legacy copy
-				if [ "$m" != "1" ]; then
-					kill_it=1
-					remarked=$((remarked + 1))
-				fi
+				# An identical argv is NOT proof of ownership.  A user's own
+				# socat may match byte for byte; never kill it.  Let our own
+				# worker fail to bind and report the real error instead.
+				[ "$m" != "1" ] && log_rate "unmarked" 3600 \
+					"WARN: an unmarked socat holds one of our listen keys; leaving it alone"
 				;;
 			*)
 				# not wanted any more: only ever stop our own
@@ -807,7 +817,6 @@ reconcile_pass() {
 $LISTENERS
 EOF
 	[ "$killed" -gt 0 ] && sleep 1
-	[ "$remarked" -gt 0 ] && log "reconcile: replaced $remarked unmarked legacy listener(s)"
 
 	# Duplicates: several of our listeners can carry the same argv key.  TCP
 	# would refuse the second bind, but UDP honours SO_REUSEADDR and happily
@@ -1379,6 +1388,9 @@ on_signal() { # on_signal <NAME>  (installed only in the main loop)
 	log "engine: caught SIG$1, stopping"
 	rm -f "$ALIVE_MARK" 2>/dev/null
 	[ -n "${NAP_PID:-}" ] && kill "$NAP_PID" 2>/dev/null
+	# A bare SIGTERM (not the ctl/service path) must not leave forwards alive
+	# with no loop supervising them.
+	kill_workers
 	exit 0
 }
 
@@ -1403,6 +1415,7 @@ init_once() {
 }
 
 if [ "$1" = "reconcile" ]; then
+	engine_alive || { log "reconcile: engine is stopped; ignoring one-shot reconcile"; exit 0; }
 	init_once
 	reconcile
 	sync_firewall
@@ -1418,6 +1431,7 @@ if [ "$1" = "restart-rule" ]; then
 		| $GREP_BIN -Eq '^([A-Za-z0-9_.-]+|@[A-Za-z0-9_]+\[[0-9]+\])$' \
 		|| { log "restart-rule: bad section id '$_sec'"; exit 1; }
 	[ -f "$PAUSEDIR/$_sec" ] && { log "restart-rule $_sec: rule is paused, not restarting"; exit 0; }
+	engine_alive || { log "restart-rule: engine is stopped; nothing to restart"; exit 0; }
 	init_once
 	gen_desired || exit 1
 	flush_warnings

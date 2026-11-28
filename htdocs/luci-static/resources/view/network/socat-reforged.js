@@ -43,6 +43,7 @@ var SETTING_FIELDS = [ 'debug', 'update_check' ];
 var ENGINE_SECTION = 'reforged';
 
 /* how long the page waits between two polls of a running self-update */
+var PORT_CAP = 256;   /* must match LPORT_CAP in socat-reforged-gen.awk */
 var UPDATE_POLL_MS = 1200;
 /* ...and how long an automatic check stays fresh (the router caches 6h too) */
 var UPDATE_RECHECK_MS = 6 * 3600 * 1000;
@@ -53,38 +54,38 @@ var UPDATE_RETRY_MS = 5 * 60 * 1000;
 /* theme-aware styling: uses LuCI CSS variables so light/dark both look right */
 var REPO_URL = 'https://github.com/busybin/luci-app-socat-reforged';
 var STYLE = '\
-.socat-page>*{padding-left:2%;padding-right:2%}\
+.socat-page>*{padding-inline:2%}\
 .socat-page .cbi-section-actions{margin:.8em 0 .3em}\
 .socat-strip{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:12px 0;border-top:1px solid var(--border-color-low,rgba(128,128,128,.25));border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25))}\
 .socat-cell{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}\
 .socat-cell .v{font-size:1.2em;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}\
-.socat-cell .v.socat-up::before{content:"\\25CF";margin-right:6px;font-size:.9em}\
-.socat-cell .v.socat-down::before{content:"\\25CB";margin-right:6px;font-size:.9em}\
+.socat-cell .v.socat-up::before{content:"\\25CF";margin-inline-end:6px;font-size:.9em}\
+.socat-cell .v.socat-down::before{content:"\\25CB";margin-inline-end:6px;font-size:.9em}\
 .socat-cell .l{font-size:.8em;opacity:.55}\
 .socat-strip-note{flex:1 1 200px;font-size:.8em;opacity:.6}\
-.socat-strip-actions{display:flex;gap:8px;margin-left:auto}\
+.socat-strip-actions{display:flex;gap:8px;margin-inline-start:auto}\
 .socat-up{color:var(--success-color-medium,#2e7d32)}\
 .socat-down{color:var(--error-color-medium,#c62828)}\
 .socat-warn{color:var(--warn-color-medium,#b8860b)}\
 .socat-off{opacity:.45}\
 .socat-dot{font-weight:600}\
 .socat-st{white-space:nowrap}\
-.socat-st .conns{opacity:.6;font-size:.85em;margin-left:6px;font-variant-numeric:tabular-nums}\
+.socat-st .conns{opacity:.6;font-size:.85em;margin-inline-start:6px;font-variant-numeric:tabular-nums}\
 .socat-traffic{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}\
 .socat-traffic .socat-rate{min-width:5.6em}\
 .socat-traffic .socat-total{opacity:.45;font-size:.85em}\
 .socat-spark{opacity:.6;color:var(--primary-color-medium,#2980b9);overflow:visible}\
 .socat-target{white-space:nowrap;font-variant-numeric:tabular-nums}\
-.socat-target .dp{opacity:.55;font-size:.85em;margin-left:.5em}\
+.socat-target .dp{opacity:.55;font-size:.85em;margin-inline-start:.5em}\
 .socat-hint{opacity:.7;font-size:.9em;margin-top:.3em}\
 .socat-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}\
 .socat-toolbar input.socat-search{flex:1 1 180px;min-width:140px;padding:6px 10px;border:1px solid var(--border-color-medium,rgba(128,128,128,.4));border-radius:8px;background:var(--background-color-high,transparent);color:inherit}\
 .socat-chips{display:inline-flex;flex-wrap:wrap;gap:6px}\
 .socat-chip.active{font-weight:600;box-shadow:inset 0 -2px 0 currentColor}\
-.socat-dirty{background:var(--background-color-medium,rgba(128,128,128,.08));border-left:3px solid var(--warn-color-medium,#f0c629);padding:8px 12px;border-radius:6px;margin:8px 0;font-size:.95em}\
+.socat-dirty{background:var(--background-color-medium,rgba(128,128,128,.08));border-inline-start:3px solid var(--warn-color-medium,#f0c629);padding:8px 12px;border-radius:6px;margin:8px 0;font-size:.95em}\
 .socat-alert{background:var(--warn-color-medium,#f0c629);color:var(--on-warn-color,#3a2f00);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.92em}\
 .socat-empty{border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:12px;padding:24px;text-align:center;margin:8px 0;background:var(--background-color-medium,rgba(128,128,128,.04))}\
-tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-medium,#f0c629)}\tr.socat-fwconflict>td:first-child{box-shadow:inset 3px 0 0 var(--error-color-medium,#c62828)}\.socat-fwshadow>td:first-child{box-shadow:inset 3px 0 0 var(--border-color-medium,rgba(128,128,128,.4))}\.socat-conns{cursor:pointer;text-decoration:underline dotted}\.socat-peers{width:100%;border-collapse:collapse;font-size:.92em;font-variant-numeric:tabular-nums}\.socat-peers th,.socat-peers td{padding:4px 8px;border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25));text-align:left;white-space:nowrap}\.socat-peers th{opacity:.7;font-weight:600}\
+tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-medium,#f0c629)}\tr.socat-fwconflict>td:first-child{box-shadow:inset 3px 0 0 var(--error-color-medium,#c62828)}\.socat-fwshadow>td:first-child{box-shadow:inset 3px 0 0 var(--border-color-medium,rgba(128,128,128,.4))}\.socat-conns{cursor:pointer;text-decoration:underline dotted}\.socat-peers{width:100%;border-collapse:collapse;font-size:.92em;font-variant-numeric:tabular-nums}\.socat-peers th,.socat-peers td{padding:4px 8px;border-bottom:1px solid var(--border-color-low,rgba(128,128,128,.25));text-align:start;white-space:nowrap}\.socat-peers th{opacity:.7;font-weight:600}\
 .socat-errs{background:var(--error-color-low,rgba(198,40,40,.12));border:1px solid var(--error-color-medium,#c62828);color:var(--error-color-medium,#c62828);padding:8px 12px;border-radius:6px;margin:.5em 0;font-size:.92em}\
 .socat-reason{font-size:.8em;opacity:.75;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22em}\
 .socat-log{max-height:20em;overflow:auto;font-family:var(--mono-font-family,monospace);font-size:.8em;white-space:pre-wrap;word-break:break-all;background:var(--background-color-low,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:6px;padding:8px 10px;margin:.5em 0 0}\
@@ -97,21 +98,24 @@ tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-mediu
 .socat-ver{font-weight:600;opacity:.9}\
 .socat-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}\
 .socat-link:hover{opacity:1}\
-.socat-note{margin:.6em 0;padding:6px 10px;border-radius:6px;font-size:.9em;background:var(--background-color-medium,rgba(128,128,128,.08));border-left:3px solid var(--border-color-medium,rgba(128,128,128,.4))}\
-.socat-note.ok{color:var(--success-color-medium,#2e7d32);border-left-color:var(--success-color-medium,#2e7d32)}\
-.socat-note.fail{color:var(--error-color-medium,#c62828);border-left-color:var(--error-color-medium,#c62828)}\
+.socat-note{margin:.6em 0;padding:6px 10px;border-radius:6px;font-size:.9em;background:var(--background-color-medium,rgba(128,128,128,.08));border-inline-start:3px solid var(--border-color-medium,rgba(128,128,128,.4))}\
+.socat-note.ok{color:var(--success-color-medium,#2e7d32);border-inline-start-color:var(--success-color-medium,#2e7d32)}\
+.socat-note.fail{color:var(--error-color-medium,#c62828);border-inline-start-color:var(--error-color-medium,#c62828)}\
 .socat-note.busy{opacity:.75}\
 .socat-dialog-panel{margin-top:.8em;border-top:1px solid var(--border-color-low,rgba(128,128,128,.25));padding-top:.6em}\
 .socat-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4em 1em}\
 .socat-head>h2{flex:1 1 auto;min-width:10em;margin:.5em 0}\
-.socat-upd-box{display:flex;flex-direction:column;align-items:flex-end;gap:.25em;font-size:.85rem;text-align:right;max-width:60%}\
-.socat-upd{background:var(--background-color-medium,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-left:3px solid var(--primary-color-medium,#2980b9);padding:12px 16px;border-radius:8px;margin:8px 0;font-size:.92em}\
+.socat-upd-box{display:flex;flex-direction:column;align-items:flex-end;gap:.25em;font-size:.85rem;text-align:end;max-width:60%}\
+.socat-upd{background:var(--background-color-medium,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-inline-start:3px solid var(--primary-color-medium,#2980b9);padding:12px 16px;border-radius:8px;margin:8px 0;font-size:.92em}\
 .socat-upd-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.6em;margin-top:.5em}\
 .socat-upd-msg{display:inline-block}\
 .socat-upd-msg.ok{color:var(--success-color-medium,#2e7d32)}\
 .socat-upd-msg.fail{color:var(--error-color-medium,#c62828)}\
 .socat-upd-notes{margin:.5em 0 0;max-height:12em;overflow:auto;white-space:pre-wrap;font-family:var(--mono-font-family,monospace);font-size:.82em;opacity:.85}\
 .socat-upd-log{max-height:14em;overflow:auto;font-family:var(--mono-font-family,monospace);font-size:.78em;white-space:pre-wrap;word-break:break-all;background:var(--background-color-low,rgba(128,128,128,.06));border:1px solid var(--border-color-low,rgba(128,128,128,.25));border-radius:6px;padding:6px 8px;margin:.5em 0 0}\
+[dir="rtl"] tr.socat-conflict>td:first-child{box-shadow:inset -3px 0 0 var(--warn-color-medium,#f0c629)}\
+[dir="rtl"] tr.socat-fwconflict>td:first-child{box-shadow:inset -3px 0 0 var(--error-color-medium,#c62828)}\
+[dir="rtl"] .socat-fwshadow>td:first-child{box-shadow:inset -3px 0 0 var(--border-color-medium,rgba(128,128,128,.4))}\
 ';
 
 /* Value of a field as currently shown in the (modal) form, falling back to
@@ -265,8 +269,8 @@ function trDetail(s) {
 		return _('connection failed (socat exit %s)').format(m[1]);
 	if ((m = s.match(/^send failed \(socat exit (\d+)\)$/)))
 		return _('send failed (socat exit %s)').format(m[1]);
-	if ((m = s.match(/^could not write the pause marker: (.+)$/)))
-		return _('could not write the pause marker: %s').format(m[1]);
+	if ((m = s.match(/^could not write the pause marker(?:: (.+))?$/)))
+		return _('could not write the pause marker: %s').format(m[1] || 'unknown reason');
 	if ((m = s.match(/^socat exit (\d+)$/)))
 		return _('socat exited with status %s').format(m[1]);
 	if ((m = s.match(/^exit (\d+)$/)))
@@ -322,6 +326,8 @@ function importPortOk(v) {
 	var b = m[2] !== undefined ? parseInt(m[2], 10) : a;
 	if (a < 1 || b > 65535 || a > b)
 		return false;
+	if (b - a + 1 > PORT_CAP)
+		return false;
 	return true;
 }
 function importSinglePortOk(v) {
@@ -332,6 +338,12 @@ function importSinglePortOk(v) {
 	return n >= 1 && n <= 65535;
 }
 function importPathOk(v) { return PATH_RE.test(String(v)) && String(v).indexOf('..') < 0; }
+function mcastGroupOk(v) {
+	if (!IPV4_RE.test(String(v)))
+		return false;
+	var first = parseInt(String(v).split('.')[0], 10);
+	return first >= 224 && first <= 239;
+}
 function importRangeOk(v, lo, hi) {
 	var m = /^([0-9]+)$/.exec(String(v));
 	if (!m)
@@ -356,7 +368,7 @@ function srcRangeOk(s) {
 				return false;
 		return parseInt(m[2], 10) <= 32;
 	}
-	m = /^\[?([0-9A-Fa-f:.]+)\]?\/([0-9]{1,3})$/.exec(s);
+	m = /^(\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:.]+)\/([0-9]{1,3})$/.exec(s);
 	if (!m || m[1].indexOf(':') < 0)
 		return false;
 	return parseInt(m[2], 10) <= 128;
@@ -482,7 +494,7 @@ function formSocketPathOk(sid, b) {
 	var v = (arguments.length > 1) ? b : sid;
 	if (v == null || v === '')
 		return true;
-	return (importPathOk(v) && /^\/(var\/run|run|tmp)\//.test(String(v)))
+	return (importPathOk(v) && /^\/(var\/run|run|tmp)\/.+/.test(String(v)))
 		? true : _('unix_path must be under /var/run, /run or /tmp');
 }
 function importCheck(rule) {
@@ -510,7 +522,7 @@ function importCheck(rule) {
 	var disabled = (rule.enable === '0');
 	function hasVal(v) { return v != null && v !== ''; }
 	if (rule.proto === 'unix' && (!disabled || hasVal(rule.unix_path)) &&
-	    (!importPathOk(rule.unix_path) || !/^\/(var\/run|run|tmp)\//.test(String(rule.unix_path))))
+	    (!importPathOk(rule.unix_path) || !/^\/(var\/run|run|tmp)\/.+/.test(String(rule.unix_path))))
 		return _('unix_path must be under /var/run, /run or /tmp');
 	if (rule.proto === 'ssl' && (!disabled || hasVal(rule.ssl_cert) || hasVal(rule.ssl_key)) &&
 	    (!importPathOk(rule.ssl_cert) || !importPathOk(rule.ssl_key)))
@@ -536,9 +548,9 @@ function importCheck(rule) {
 	    !importSinglePortOk(rule.mcast_dst_port))
 		return _('mcast_dst_port must be 1-65535');
 	if (rule.dest_proto === 'mcast' && (!disabled || hasVal(rule.mcast_dst_group)) &&
-	    !IPV4_RE.test(String(rule.mcast_dst_group)))
+	    !mcastGroupOk(rule.mcast_dst_group))
 		return _('bad mcast_dst_group');
-	if (rule.mcast_group != null && rule.mcast_group !== '' && !IPV4_RE.test(String(rule.mcast_group)))
+	if (rule.mcast_group != null && rule.mcast_group !== '' && !mcastGroupOk(rule.mcast_group))
 		return _('bad mcast_group');
 	/* mcast_iface ends up in the dial address on a dest_proto=mcast rule even
 	 * when no group is joined, so it is validated unconditionally */
@@ -616,15 +628,23 @@ return view.extend({
 	/* ask the backend for engine + per-rule live state (one ubus call) */
 	refreshStatus: function() {
 		var self = this;
+		var seq = (self._statusSeq || 0) + 1;
+		self._statusSeq = seq;
 		return callStatus().then(function(st) {
+			if (seq < self._statusSeq)
+				return st;   /* a newer poll or action already won */
+			self._statusStale = false;
 			self.status = st || {};
 			var by = {};
 			((st && st.rules) || []).forEach(function(r) { by[r.sid] = r; });
 			self.rulesById = by;
 			return st;
 		}).catch(function() {
-			self.status = { engine: {}, counts: {}, rules: [] };
-			self.rulesById = {};
+			/* an RPC failure is "unknown", never a definite "stopped" */
+			if (seq >= self._statusSeq && !self.status)
+				self.status = { engine: {}, counts: {}, rules: [] };
+			if (seq >= self._statusSeq)
+				self._statusStale = true;
 			return self.status;
 		});
 	},
@@ -723,7 +743,7 @@ return view.extend({
 			var a = parseInt(m[1], 10), b = parseInt(m[2], 10);
 			if (!(a >= 1 && b <= 65535 && a <= b))
 				return [ String(p) ];
-			if (b - a + 1 > 512)
+			if (b - a + 1 > PORT_CAP)
 				return [ String(p) ];
 			var out = [];
 			for (var i = a; i <= b; i++)
@@ -788,9 +808,10 @@ return view.extend({
 			var r = self.statFor(sid);
 			el.className = 'socat-st ' + r.cls;
 			el.textContent = r.dot + ' ' + r.label;
-			if (r.error)
+			if (r.error) {
 				el.title = r.error;
-			else
+				el.appendChild(E('div', { 'class': 'socat-reason', 'title': r.error }, '⚠ ' + r.error));
+			} else
 				el.removeAttribute('title');
 			if (r.conns > 0) {
 				var cb = E('span', { 'class': 'conns socat-conns', 'title': _('Show connections') }, '· ' + r.conns);
@@ -1055,9 +1076,13 @@ return view.extend({
 					ui.hideModal();
 					self.dirty = false;
 					ui.showModal(_('Saving'), [ E('p', { 'class': 'spinning' }, _('Applying changes…')) ]);
-					self._map.save().then(function() { return uci.apply(); }).catch(function() {}).then(function() {
+					self._map.save().then(function() { return uci.apply(); }).then(function() {
 						ui.hideModal();
 						window.location.href = href;
+					}, function(e) {
+						self.dirty = true;
+						ui.hideModal();
+						ui.addNotification(null, E('p', {}, _('Could not save changes: %s').format(String(e))));
 					});
 				}, this) }, [ _('Save & Apply & leave') ])
 			])

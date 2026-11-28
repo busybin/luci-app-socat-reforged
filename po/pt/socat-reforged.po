@@ -1524,3 +1524,15 @@ msgstr "iniciada %d vezes"
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
 msgid "Traffic"
 msgstr "Tráfego"
+
+msgid "destination contains invalid characters"
+msgstr "O destino contém caracteres inválidos"
+
+msgid "connected to the socket"
+msgstr "Conectado ao socket"
+
+msgid "multicast datagram sent (no handshake to verify)"
+msgstr "Datagrama multicast enviado (sem handshake para verificar)"
+
+msgid "Could not save changes: %s"
+msgstr "Não foi possível salvar as alterações: %s"

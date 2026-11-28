@@ -29,16 +29,21 @@ LOG=$STATE_DIR/update.log
 VERF=/usr/libexec/socat-reforged-version
 UA='luci-app-socat-reforged'
 WORK=""
+LOCK=$STATE_DIR/install.lock
 
 umask 077
 mkdir -p "$STATE_DIR" 2>/dev/null || exit 1
 chmod 700 "$STATE_DIR" 2>/dev/null
 
-cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
+cleanup() {
+	[ -n "$WORK" ] && rm -rf "$WORK"
+	[ -f "$LOCK/pid" ] && [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"
+}
 trap cleanup EXIT INT TERM
 
 : > "$LOG"
 printf 'running %s\n' "$$" > "$STATE"
+[ -d "$LOCK" ] && printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 die() { log "FAIL: $*"; printf 'fail %s\n' "$*" > "$STATE"; exit 1; }

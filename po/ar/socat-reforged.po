@@ -1524,3 +1524,15 @@ msgstr "بدأت %d مرة"
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1989
 msgid "Traffic"
 msgstr "حركة المرور"
+
+msgid "destination contains invalid characters"
+msgstr "الوجهة تحتوي على أحرف غير صالحة"
+
+msgid "connected to the socket"
+msgstr "تم الاتصال بالمقبس"
+
+msgid "multicast datagram sent (no handshake to verify)"
+msgstr "تم إرسال مخطط متعدد البث (لا يوجد مصافحة للتحقق)"
+
+msgid "Could not save changes: %s"
+msgstr "تعذر حفظ التغييرات: %s"

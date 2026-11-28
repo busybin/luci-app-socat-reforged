@@ -41,6 +41,7 @@ jobs:
           sudo -E env "PATH=$PATH" sh tests/run.sh
 
   build:
+    needs: test
     name: ${{ matrix.name }}
     # Pinned: OpenWrt 24.10's prereq check wants GNU coreutils; ubuntu-latest
     # moved to Ubuntu 26 and its `install` no longer passes that check.
