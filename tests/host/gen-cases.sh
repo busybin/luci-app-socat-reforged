@@ -1063,7 +1063,7 @@ socat.@config[0].firewall_accept=1
 '
 
 # ---- drop privileges (socat ",user=") and retry (",retry=") ------------------
-# Copied from mylucien.  Both are single-token options, so unlike custom_opts
+# Both are single-token options, so unlike custom_opts
 # they cannot smuggle another option into the command line; the character set
 # is still validated (the ",user=;" test below).
 cat > "$WORK/in.show" <<'FIX'

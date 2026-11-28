@@ -63,6 +63,25 @@ export PATH
 
 find_bin() { command -v "$1" 2>/dev/null || echo "$1"; }
 
+# /proc/<pid>/stat field 22 (starttime) is a stable identity for a process:
+# a recycled PID must not be mistaken for the engine loop that used to own it.
+# Field 2 (comm) can contain spaces, so drop everything through the last ')'.
+proc_starttime() {
+	local line rest
+	[ -r "/proc/$1/stat" ] || return 1
+	read -r line < "/proc/$1/stat" 2>/dev/null || return 1
+	rest=${line##*) }
+	set -- $rest
+	[ -n "${20:-}" ] || return 1
+	printf '%s\n' "${20}"
+}
+
+write_alive_mark() {
+	local st
+	st=$(proc_starttime "$$") || return 1
+	printf '%s %s\n' "$$" "$st" > "$ALIVE_MARK" 2>/dev/null
+}
+
 AWK_BIN=$(find_bin awk)
 IP_BIN=$(find_bin ip)
 UCI_BIN=$(find_bin uci)
@@ -82,6 +101,7 @@ HEAD_BIN=$(find_bin head)
 SED_BIN=$(find_bin sed)
 GREP_BIN=$(find_bin grep)
 FIND_BIN=$(find_bin find)
+MKTEMP_BIN=$(find_bin mktemp)
 MD5_BIN=$(find_bin md5sum)
 
 RUNDIR=/var/run/socat-reforged
@@ -391,9 +411,10 @@ gen_desired() {
 	# and awk succeeded.  Truncating the live files first means a corrupt
 	# config (or an awk crash) looks like "the user disabled everything" and
 	# reconcile stops every worker.
-	local tmpd="$RUNDIR/gen.tmp" rc
-	rm -rf "$tmpd"
-	mkdir -p "$tmpd" 2>/dev/null || return 1
+	local tmpd rc
+	# Unique directory: `restart-rule` and `status` call us outside the
+	# reconcile lock, so a fixed name lets them delete each other's work.
+	tmpd=$($MKTEMP_BIN -d "$RUNDIR/gen.tmp.XXXXXX" 2>/dev/null) || return 1
 	: > "$tmpd/warn"
 	: > "$tmpd/desired"
 	: > "$tmpd/fw"
@@ -892,7 +913,8 @@ EOF
 #   line 1 : engine <loop_pid> <uptime> <listeners>
 #   rest   : <sid> <kind> <port> <pid|-> <error|->
 publish_state() {
-	local sid kind port key cmd pid e up rest lp sc se sfail _x
+	local sid kind port key cmd pid e up rest lp sc se sfail _x stmp
+	stmp=$($MKTEMP_BIN "$RUNDIR/state.XXXXXX" 2>/dev/null) || return 1
 	scan_workers
 	listener_pids
 	up=""
@@ -928,10 +950,13 @@ publish_state() {
 			fi
 			echo "$sid $kind $port $pid $e"
 		done < "$DESF"
-	} > "$STATEF.tmp"
+	} > "$stmp"
 	# atomic replace: the LuCI backend reads this file while the loop writes it
-	mv -f "$STATEF.tmp" "$STATEF" 2>/dev/null
-	copy_file "$STATEF" "$STATEC"
+	if mv -f "$stmp" "$STATEF" 2>/dev/null; then
+		copy_file "$STATEF" "$STATEC"
+	else
+		rm -f "$stmp"
+	fi
 }
 
 # ----------------------------------------------------------------- traffic ---
@@ -1496,14 +1521,14 @@ write_version_file
 # in logread instead of just being an unexplained "engine started".
 if [ -f "$ALIVE_MARK" ]; then
 	_prev=""
-	read -r _prev < "$ALIVE_MARK" 2>/dev/null
+	read -r _prev _prev_st < "$ALIVE_MARK" 2>/dev/null
 	if [ -n "$_prev" ] && [ "$_prev" != "$$" ] && ! kill -0 "$_prev" 2>/dev/null; then
 		_le="none"
 		[ -f "$RUNDIR/last-exit" ] && _le=$(cat "$RUNDIR/last-exit" 2>/dev/null)
 		log "engine: previous loop (pid $_prev) exited without cleanup; last-exit: ${_le:-none}"
 	fi
 fi
-echo $$ > "$ALIVE_MARK" 2>/dev/null
+write_alive_mark || log "engine: could not write the alive marker"
 trap 'on_signal TERM' TERM
 trap 'on_signal INT'  INT
 trap 'on_signal HUP'  HUP

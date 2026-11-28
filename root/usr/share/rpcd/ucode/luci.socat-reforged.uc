@@ -52,6 +52,7 @@ const RULE_LOG_LINES = 120;                        /* per-rule stderr tail */
 const RULE_LOG_MAX = 400;                          /* hard cap for a caller */
 const ENGINE   = '/etc/socat-boot.sh';
 const CTL      = '/usr/libexec/socat-reforged-ctl';
+const RELOAD   = '/usr/libexec/socat-reforged-reload';
 const UCI_CFG  = 'socat';
 
 const uci = cursor();
@@ -2038,7 +2039,7 @@ function do_action(what, arg) {
 	case 'start':        cmd = `${shellquote(CTL)} start`; break;
 	case 'stop':         cmd = `${shellquote(CTL)} stop`; break;
 	case 'restart':      cmd = `${shellquote(CTL)} restart`; break;
-	case 'reload':       cmd = `${shellquote(ENGINE)} reconcile`; break;
+	case 'reload':       cmd = shellquote(RELOAD); break;
 	case 'rule_restart': cmd = `${shellquote(ENGINE)} restart-rule ${shellquote(arg ?? '')}`; break;
 	default:             return { ok: false, detail: 'unknown action' };
 	}

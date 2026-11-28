@@ -5,9 +5,9 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-socat-reforged 3\n"
+"Project-Id-Version: luci-app-socat-reforged 7\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-26 12:00-0700\n"
+"POT-Creation-Date: 2026-10-26 04:00+0000\n"
 "Last-Translator: busybin <65460344+busybin@users.noreply.github.com>\n"
 "Language-Team: \n"
 "Language: es\n"

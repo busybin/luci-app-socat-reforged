@@ -12,8 +12,22 @@
 # A one-shot reconcile also starts listeners.  After the user pressed Stop
 # there is no engine loop, and a WAN event must not bring the forwards (and
 # their firewall rules) back unsupervised.
+# The marker is "pid starttime".  Checking both keeps a recycled PID from
+# reviving the forwards after a SIGKILL/OOM left a stale marker behind.
+proc_starttime() {
+	local line rest
+	[ -r "/proc/$1/stat" ] || return 1
+	read -r line < "/proc/$1/stat" 2>/dev/null || return 1
+	rest=${line##*) }
+	set -- $rest
+	[ -n "${20:-}" ] || return 1
+	printf '%s\n' "${20}"
+}
 pid=""
-read -r pid < /var/run/socat-reforged/engine.alive 2>/dev/null
-[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 0
+st=""
+read -r pid st < /var/run/socat-reforged/engine.alive 2>/dev/null
+[ -n "$pid" ] && [ -n "$st" ] || exit 0
+[ "$(proc_starttime "$pid" 2>/dev/null)" = "$st" ] || exit 0
+kill -0 "$pid" 2>/dev/null || exit 0
 /etc/socat-boot.sh reconcile >/dev/null 2>&1
 exit 0

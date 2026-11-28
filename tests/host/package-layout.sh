@@ -262,5 +262,9 @@ for m in rule_log migrate_scan; do
 		"$(grep -c "$m: {" "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
 done
 
+# generated test scratch must never become a tracked artifact 
+check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
+check 'no scratch directory is tracked' 0 "$(git -C "$REPO" ls-files | grep -c '/\.work-' || true)"
+
 rm -rf "$WORK"
 summary 'package layout'

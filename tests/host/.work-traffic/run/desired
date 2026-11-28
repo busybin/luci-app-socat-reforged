@@ -1,7 +1,0 @@
-aa11	tcp	8080	k1	cmd
-aa11	tcp6	8080	k2	cmd
-bb22	udp	9000	k3	cmd
-bb22	udp	9001	k4	cmd
-cc33	ssltcp	443	k5	cmd
-dd44	unix	-	k6	cmd
-ee55	tcp	7000	k7	cmd
