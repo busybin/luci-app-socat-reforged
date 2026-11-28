@@ -22,6 +22,15 @@ absent 'the main loop no longer uses a bare sleep' 'sleep "$INTERVAL"' "$(cat "$
 has 'the signal trap cancels the pending nap' 'kill "$NAP_PID"' "$(cat "$ENGINE")"
 has 'the service gives the engine time to stop' 'procd_set_param term_timeout 20' "$(cat "$INITD")"
 
+# the Stop guard must survive a recycled PID, and the temp files must be unique
+has 'the alive marker records the process start time' 'write_alive_mark()' "$(cat "$ENGINE")"
+has 'gen_desired uses a unique temp directory' 'MKTEMP_BIN -d "$RUNDIR/gen.tmp.XXXXXX"' "$(cat "$ENGINE")"
+has 'publish_state uses a unique temp file' 'MKTEMP_BIN "$RUNDIR/state.XXXXXX"' "$(cat "$ENGINE")"
+has 'the hotplug guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/etc/hotplug.d/iface/99-socat-reforged")"
+has 'the reload guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/usr/libexec/socat-reforged-reload")"
+has 'LuCI reload goes through the guarded script' 'cmd = shellquote(RELOAD)' "$(cat "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
+check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
+
 # the two functions plus stubs for what on_signal() touches on a router
 {
 	echo 'note_exit() { printf "%s\n" "$1" > "'"$WORK"'/exit-reason"; }'

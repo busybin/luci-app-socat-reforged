@@ -17,3 +17,6 @@ dl/
 
 # internal notes, runbooks and scripts never go into the public repo
 .internal/
+
+# test scratch (generated at runtime; must never be committed)
+.work-*/

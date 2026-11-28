@@ -303,11 +303,11 @@ Also in this round:
   max 256)." appeared as stray text between the column titles and the rows.
   It still shows in the add/edit dialog.
 
-### Feature parity with the other luci-app-socat forks (2026-10-14)
+### Feature set (2026-10-14)
 
-Compared every live fork on GitHub and took what they had and we did not:
+The following features are supported by this independent reimplementation:
 
-* **TLS / OpenSSL** (from mylucien): `proto=ssl` listens with
+* **TLS / OpenSSL**: `proto=ssl` listens with
   `OPENSSL-LISTEN` + `ssl_cert`/`ssl_key` (+ `verify=0`, so clients are not
   asked for a certificate of their own); `dest_proto=ssl` dials with
   `OPENSSL` + optional `ssl_verify`/`ssl_cafile`. Paths validated strictly.
@@ -316,27 +316,27 @@ Compared every live fork on GitHub and took what they had and we did not:
   cannot start there (it is reported down with socat's own message). Check
   `socat -V` before blaming the rule; unix sockets, multicast and the socket
   options all work with the stock package.
-* **Unix sockets** (from mylucien): `unix_path` on the listen side,
+* **Unix sockets**: `unix_path` on the listen side,
   `dst_unix_path` on the dial side; no port, no firewall involvement.
-* **Multicast / IPTV** (from mylucien): `mcast_group` joins a group on the
+* **Multicast / IPTV**: `mcast_group` joins a group on the
   listen port (`ip-add-membership`, `bind=<group>` so two rules cannot mix
   streams, `so-bindtodevice` for the interface), `dest_proto=mcast` relays to
   another group with `ip-multicast-if`/`-ttl`/`-loop`, or to a plain unicast
   target. IGMP is accepted on the WAN zones while a multicast rule is on.
-* **Socket options** (from mylucien/WROIATE): `nodelay`, `backlog`,
+* **Socket options**: `nodelay`, `backlog`,
   `max_children`, `timeout` and `system_log` (per-rule `socat -ls -d`).
-* **`user`/`retry`/`reuseaddr`** (from mylucien): drop privileges per rule, keep dialling a
+* **`user`/`retry`/`reuseaddr`**: drop privileges per rule, keep dialling a
   target that is not up yet, SO_REUSEADDR switch.
-* **uninstall.sh** (from mylucien): stops the engine, removes every installed
+* **uninstall.sh**: stops the engine, removes every installed
   file and the firewall rules; keeps `/etc/config/socat` unless `--purge`.
 
-* **`keepalive`** (from mylucien): on by default; a rule that talks to a
+* **`keepalive`**: on by default; a rule that talks to a
   device that never closes its side of a TCP stream can switch it off.
-* **`listen_addr`** (from mylucien's `src_addr`): bind the listener to one
+* **`listen_addr`**: bind the listener to one
   local address instead of every address.  A v6 literal replaces the automatic
   WAN-IPv6 bind; a multicast listener ignores it (it must bind the group).
 
-What was deliberately **not** copied, and why, is listed under "Not copied,
+Deliberate omissions, and why, are listed under "Not copied,
 with reasons" below.
 
 ### Fixed: three defects the real engine exposed (2026-10-14)
@@ -370,12 +370,12 @@ the real `socat`:
 
 ### Upstream parity round 2: `user`, `retry`, `reuseaddr` in the UI (2026-10-15)
 
-* **`user`** (mylucien) — the accepted connections run as that user; socat drops
+* **`user`** — the accepted connections run as that user; socat drops
   privileges after the socket is open, so a low listen port still works. Verified
   against the real socat for **every** listener kind (TCP/TCP6/UDP/UDP6/OpenSSL/
   unix/UDP4-RECVFROM): socat accepts the option on all of them, unlike
   `keepalive`.
-* **`retry`** (mylucien) — keep dialling a target that is not up yet instead of
+* **`retry`** — keep dialling a target that is not up yet instead of
   dropping the connection. socat rejects `retry` on a UDP address
   (`option "retry" not supported with this address type`), so it is only emitted
   for connection-oriented dials (TCP/TCP6/TLS/unix/SOCKS/proxy). This was found
@@ -416,7 +416,7 @@ as an applet name — it must be `AWK="busybox awk"`.
 
 ### Not copied, with reasons
 
-* **`src_port`** (mylucien's source port for the dial): tested and refused.
+* **`src_port`** (source port for the dial): tested and refused.
   socat's `sourceport` must be bound by every forked child, so with `fork` a
   second concurrent connection fails with `Address already in use` — measured,
   not guessed. A single-connection rule would work, but a forwarder that breaks

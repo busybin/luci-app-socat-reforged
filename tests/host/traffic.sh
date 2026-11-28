@@ -21,7 +21,9 @@ rm -rf "$WORK"; mkdir -p "$WORK/bin" "$WORK/run"
 # --- stub nft: records what it was asked to load, never touches a kernel ----
 cat > "$WORK/bin/nft" <<'EOF'
 #!/bin/sh
-echo "$1 $2" >> "$NFT_CALLS"
+# Do not record absolute paths: the scratch files are git-ignored, but a bare
+# path in an artifact is still an easy thing to commit by accident.
+echo "$1 $(basename "$2")" >> "$NFT_CALLS"
 [ "$1" = "-f" ] && cp "$2" "$NFT_SCRIPT"
 exit 0
 EOF
@@ -36,9 +38,9 @@ chmod 755 "$WORK/bin/nft"
 
 cat > "$WORK/env.sh" <<EOF
 TAB=\$(printf '\t')
-NFT_BIN=$WORK/bin/nft
+NFT_BIN=\$WORK/bin/nft
 NFT_TABLE=socat_reforged
-RUNDIR=$WORK/run
+RUNDIR=\$WORK/run
 DESF=\$RUNDIR/desired
 TRAFDIR=\$RUNDIR/traffic
 TRAFMAP=\$RUNDIR/traffic.map
@@ -46,8 +48,8 @@ TRAFSPEC=\$RUNDIR/traffic.spec
 TRAFOK=\$RUNDIR/traffic.ok
 TR_BIN=$(command -v tr)
 AWK_BIN=$(command -v awk)
-NFT_CALLS=$WORK/nft.calls
-NFT_SCRIPT=$WORK/loaded.nft
+NFT_CALLS=\$WORK/nft.calls
+NFT_SCRIPT=\$WORK/loaded.nft
 export NFT_CALLS NFT_SCRIPT
 log() { :; }
 log_rate() { :; }
@@ -114,6 +116,10 @@ if command -v nft >/dev/null 2>&1; then
 else
 	echo "  (nft not installed: syntax check skipped)"
 fi
+
+# scratch files are git-ignored, but keep them free of machine paths too
+check "generated env has no absolute repo path" 0 "$(grep -c 'github-repos' "$WORK/env.sh" || true)"
+check "generated call log has no machine path" 0 "$(grep -c '/root/' "$WORK/nft.calls" || true)"
 
 summary "traffic counters" > "$WORK/out"
 cat "$WORK/out"
