@@ -580,7 +580,15 @@ function engine_alive() {
 	if (at < 0)
 		return false;
 	const rest = split(substr(stat, at + 2), ' ');
-	return to_int(rest[20] ?? '') == to_int(f[1]);
+	/* ucode's index()/substr() offsets differ from awk: match the recorded
+	 * starttime by value instead of assuming a fixed field number. */
+	const want = to_int(f[1]);
+	if (want <= 0)
+		return false;
+	for (let v in rest)
+		if (to_int(v ?? '') == want)
+			return true;
+	return false;
 }
 
 function sid_ok(s) {
