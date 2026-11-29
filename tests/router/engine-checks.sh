@@ -26,7 +26,7 @@ sid() { echo "${SID_BASE}$1"; }
 # a broken test run can never leave junk in the live /etc/config/socat.
 cleanup_test_sections() {
 	for S in "$(sid conflict)" "$(sid badport)" "$(sid inject)" "$(sid udpv6)" "$(sid disable)" "$(sid orphan)" \
-	         "$(sid unix)" "$(sid mcast)" "$(sid sched)" "$(sid tls)" "$(sid auto)"; do
+	         "$(sid unix)" "$(sid mcast)" "$(sid sched)" "$(sid tls)" "$(sid auto)" "$(sid base)"; do
 		uci -q delete "socat.$S" 2>/dev/null
 	done
 	uci commit socat 2>/dev/null
@@ -100,6 +100,23 @@ ck "engine loop is running" 1 "$(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh$' | wc
 ck "exactly one engine loop" 1 "$(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh$' | wc -l)"
 ck "state file has a header" 1 "$(grep -c '^engine ' "$R/state")"
 ck "all desired listeners alive" "$(awk 'NR>1' "$R/state" | wc -l)" "$(awk 'NR>1 && $4!="-"' "$R/state" | wc -l)"
+
+# The conflict/autostop checks borrow a live listener port.  Do not depend on
+# the operator having any rule enabled: create our own baseline if needed.
+BASE=$(sid base)
+if [ "$(awk 'NR>1 && $3!=""{print $3; exit}' "$R/state" 2>/dev/null)" = "" ]; then
+	uci set "socat.$BASE=config" >/dev/null
+	uci set "socat.$BASE.enable=1" >/dev/null
+	uci set "socat.$BASE.proto=tcp" >/dev/null
+	uci set "socat.$BASE.listen_port=21095" >/dev/null
+	uci set "socat.$BASE.dest_proto=tcp4" >/dev/null
+	uci set "socat.$BASE.dest_ip=192.0.2.1" >/dev/null
+	uci set "socat.$BASE.dest_port=81" >/dev/null
+	uci set "socat.$BASE.firewall_accept=0" >/dev/null
+	uci commit socat
+	reconcile_now
+	wait_up "$BASE" 20 || true
+fi
 ck "every socat worker is ours" "$(workers_total)" "$(workers_marked)"
 
 # ------------------------------------------------- a rule that cannot bind ---

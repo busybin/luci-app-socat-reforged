@@ -664,6 +664,10 @@ EOF
 
 # Is this argv key currently running as one of our marked listeners?
 # Sets $RUN_PID (empty when not running); no fork, no fragile re-tokenising.
+proc_marked() { # proc_marked <pid> - true only for a worker we started
+	$GREP_BIN -aq "$MARKER" "/proc/$1/environ" 2>/dev/null
+}
+
 find_pid() { # find_pid <key>
 	local want="$1" p k m
 	RUN_PID=""
@@ -693,6 +697,7 @@ live_listener_pid() { # live_listener_pid <sid> <kind> <port> <key>
 	[ -f "$f" ] && read -r reg < "$f" 2>/dev/null
 	[ -n "$reg" ] || return 1
 	kill -0 "$reg" 2>/dev/null || return 1
+	proc_marked "$reg" || return 1
 	rc=""
 	read -r rc < "/proc/$reg/cmdline" 2>/dev/null
 	case "$rc" in *"$want"*) LL_PID="$reg"; return 0 ;; esac
@@ -762,6 +767,7 @@ all_listeners_alive() {
 		if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
 			return 1
 		fi
+		proc_marked "$p" || return 1
 		c=""
 		read -r c < "/proc/$p/cmdline" 2>/dev/null
 		case "$c" in *"$key"*) ;; *) return 1 ;; esac

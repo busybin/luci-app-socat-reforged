@@ -1,8 +1,8 @@
-# luci-app-socat-reforged — release V7 (self-upstream)
-# V7 keeps the vendor-agnostic behaviour of V6: the engine settings cover only
+# luci-app-socat-reforged — release V8 (self-upstream)
+# V8 keeps the vendor-agnostic behaviour of V7: the engine settings cover only
 # what a stock OpenWrt router needs, and no ISP- or service-specific workaround
 # ships with the package.
-# Versioning: tag / Release = "V7", PKG_VERSION = "7" (see below).
+# Versioning: tag / Release = "V8", PKG_VERSION = "8" (see below).
 # OpenWrt 25.x ucode-native LuCI for the custom socat forwarding engine.
 # A ground-up rewrite ("reforged") of the classic Lua/CBI socat page, which
 # cannot run on 25.x (no /usr/lib/lua tree). Distinct name to avoid clashing
@@ -19,7 +19,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-socat-reforged
-PKG_VERSION:=7
+PKG_VERSION:=8
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-3.0-or-later
