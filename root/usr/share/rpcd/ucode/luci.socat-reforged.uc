@@ -87,7 +87,7 @@ function shellquote(s) {
 
 /* int() swallows trailing garbage ("1,sp=1" -> 1): require a real number. */
 function to_int(v) {
-	const t = sprintf('%s', v ?? '');   /* ucode has no global String() */
+	const t = sprintf('%s', v ?? '');   /* no global string constructor in ucode */
 	if (match(t, /^-?[0-9]+(\.[0-9]+)?$/) == null)
 		return 0;
 	const n = int(t);

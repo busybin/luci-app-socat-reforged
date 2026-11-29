@@ -970,7 +970,7 @@ ck('proxy_server takes a host name as well as an IPv4 literal',
 	/* the other half of the contract: the backend has to keep reporting it,
 	 * or every self-hosted build silently loses its update button */
 	has('the backend reports the capability in status()', 'update_supported: update_supported()', back);
-	has('the capability is the helper script being installed', 'fs.access(UPDATE_SCRIPT) != null', back);
+	has('the capability is the helper script being installed', '!!fs.access(UPDATE_SCRIPT)', back);
 	has('a check without the helper returns before the network', 'if (!update_supported())', back);
 
 	console.log('\nview smoke test: ' + pass + ' passed, ' + fail + ' failed');
