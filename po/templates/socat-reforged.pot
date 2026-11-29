@@ -1520,3 +1520,6 @@ msgstr ""
 
 msgid "Could not save changes: %s"
 msgstr ""
+
+msgid "engine is stopped"
+msgstr ""

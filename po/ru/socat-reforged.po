@@ -1535,3 +1535,6 @@ msgstr "Мультикастовый датаграмма отправлена (
 
 msgid "Could not save changes: %s"
 msgstr "Не удалось сохранить изменения: %s"
+
+msgid "engine is stopped"
+msgstr "Движок остановлен"

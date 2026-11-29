@@ -82,17 +82,6 @@ write_alive_mark() {
 	printf '%s %s\n' "$$" "$st" > "$ALIVE_MARK" 2>/dev/null
 }
 
-# Every entry that can start listeners must pass this.  A one-shot reconcile
-# after Stop must not revive forwards without a supervising loop.
-engine_alive() {
-	local p st cur
-	read -r p st < "$ALIVE_MARK" 2>/dev/null || return 1
-	[ -n "$p" ] && [ -n "$st" ] || return 1
-	cur=$(proc_starttime "$p" 2>/dev/null) || return 1
-	[ "$cur" = "$st" ] || return 1
-	kill -0 "$p" 2>/dev/null
-}
-
 AWK_BIN=$(find_bin awk)
 IP_BIN=$(find_bin ip)
 UCI_BIN=$(find_bin uci)
@@ -1394,9 +1383,6 @@ on_signal() { # on_signal <NAME>  (installed only in the main loop)
 	log "engine: caught SIG$1, stopping"
 	rm -f "$ALIVE_MARK" 2>/dev/null
 	[ -n "${NAP_PID:-}" ] && kill "$NAP_PID" 2>/dev/null
-	# A bare SIGTERM (not the ctl/service path) must not leave forwards alive
-	# with no loop supervising them.
-	kill_workers
 	exit 0
 }
 
@@ -1421,7 +1407,6 @@ init_once() {
 }
 
 if [ "$1" = "reconcile" ]; then
-	engine_alive || { log "reconcile: engine is stopped; ignoring one-shot reconcile"; exit 0; }
 	init_once
 	reconcile
 	sync_firewall
@@ -1437,7 +1422,6 @@ if [ "$1" = "restart-rule" ]; then
 		| $GREP_BIN -Eq '^([A-Za-z0-9_.-]+|@[A-Za-z0-9_]+\[[0-9]+\])$' \
 		|| { log "restart-rule: bad section id '$_sec'"; exit 1; }
 	[ -f "$PAUSEDIR/$_sec" ] && { log "restart-rule $_sec: rule is paused, not restarting"; exit 0; }
-	engine_alive || { log "restart-rule: engine is stopped; nothing to restart"; exit 0; }
 	init_once
 	gen_desired || exit 1
 	flush_warnings

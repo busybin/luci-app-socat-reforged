@@ -1535,3 +1535,6 @@ msgstr "تم إرسال مخطط متعدد البث (لا يوجد مصافحة
 
 msgid "Could not save changes: %s"
 msgstr "تعذر حفظ التغييرات: %s"
+
+msgid "engine is stopped"
+msgstr "المحرك متوقف"

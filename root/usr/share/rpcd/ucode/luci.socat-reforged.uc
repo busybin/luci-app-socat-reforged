@@ -36,6 +36,7 @@ import { cursor } from 'uci';
 
 const HB_FILE   = '/var/run/socat-reforged.hb';
 const STATE_FILE = '/var/run/socat-reforged/state';
+const ENGINE_ALIVE = '/var/run/socat-reforged/engine.alive';
 const PAUSEDIR   = '/var/run/socat-reforged/pause';
 const SCHED_FILE = '/var/run/socat-reforged/scheduled';
 const ERRDIR     = '/var/run/socat-reforged/err';
@@ -561,6 +562,27 @@ function host_ok(s) {
 
 /* section ids become file names (pause markers), so keep them to the same
  * character set the generator/engine accept. */
+/* Stop must be sticky: only a live engine loop may drive a one-shot
+ * reconcile from a UI action.  The marker carries pid + /proc starttime so a
+ * recycled pid cannot revive forwards. */
+function engine_alive() {
+	const raw = read_trim(ENGINE_ALIVE);
+	const f = split(raw, ' ');
+	if (length(f) < 2)
+		return false;
+	const pid = to_int(f[0]);
+	if (pid <= 0 || fs.stat('/proc/' + pid) == null)
+		return false;
+	const stat = readfile(sprintf('/proc/%d/stat', pid));
+	if (stat == null)
+		return false;
+	const at = index(stat, ') ');
+	if (at < 0)
+		return false;
+	const rest = split(substr(stat, at + 2), ' ');
+	return to_int(rest[20] ?? '') == to_int(f[1]);
+}
+
 function sid_ok(s) {
 	if (s == null || length(s) > 64)
 		return false;
@@ -2030,7 +2052,8 @@ function do_pause(args) {	const sid = args?.sid ?? '';
 	/* fs.writefile() returns null on failure, it does not throw */
 	if (writefile(`${PAUSEDIR}/${sid}`, `${until}\n`) == null)
 		return { ok: false, detail: 'could not write the pause marker' };
-	shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
+	if (engine_alive())
+		shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
 	return { ok: true, sid, until, minutes };
 }
 
@@ -2054,12 +2077,16 @@ function do_resume(args) {
 			if (rule_file_match(names[i], sid, ''))
 				fs.unlink(`${STARTSDIR}/${names[i]}`);
 	fs.unlink(`${AUTOSTOPDIR}/${sid}`);
-	shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
+	if (engine_alive())
+		shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
 	return { ok: true, sid };
 }
 
 function do_action(what, arg) {
 	let cmd;
+
+	if (what == 'rule_restart' && !engine_alive())
+		return { ok: false, detail: 'engine is stopped' };
 
 	switch (what) {
 	case 'start':        cmd = `${shellquote(CTL)} start`; break;

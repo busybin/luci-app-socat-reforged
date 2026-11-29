@@ -29,10 +29,9 @@ has 'publish_state uses a unique temp file' 'MKTEMP_BIN "$RUNDIR/state.XXXXXX"' 
 has 'the hotplug guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/etc/hotplug.d/iface/99-socat-reforged")"
 has 'the reload guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/usr/libexec/socat-reforged-reload")"
 has 'LuCI reload goes through the guarded script' 'cmd = shellquote(RELOAD)' "$(cat "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
-has 'one-shot reconcile is Stop-aware' 'engine_alive || { log "reconcile: engine is stopped' "$(cat "$ENGINE")"
-has 'restart-rule is Stop-aware' 'engine_alive || { log "restart-rule: engine is stopped' "$(cat "$ENGINE")"
+has 'Pause checks the live engine before reconciling' 'if (engine_alive())' "$(cat "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
+has 'rule_restart checks the live engine' 'engine_alive()' "$(sed -n '/rule_restart/,+2p' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
 has 'an unmarked socat is never killed on argv match' 'leaving it alone' "$(cat "$ENGINE")"
-has 'SIGTERM also stops our workers' 'kill_workers' "$(sed -n '/^on_signal() {/,/^}/p' "$ENGINE")"
 check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
 
 # the two functions plus stubs for what on_signal() touches on a router

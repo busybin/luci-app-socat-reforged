@@ -1520,3 +1520,6 @@ msgstr "已发送组播数据报（无握手可验证）"
 
 msgid "Could not save changes: %s"
 msgstr "无法保存更改：%s"
+
+msgid "engine is stopped"
+msgstr "引擎已停止"
