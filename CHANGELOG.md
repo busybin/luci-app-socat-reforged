@@ -1,5 +1,55 @@
 # Changelog
 
+## V8 (2026-11-29)
+
+### Security
+
+* **TLS targets verify certificates by default.** An omitted `ssl_verify` used to
+  silently dial with `verify=0`. It now means `1`; only an explicit `0` disables
+  verification, and `ssl_cafile` is honoured again.
+* **A source allowlist can no longer fail open.** A UDP rule whose `src_allow`
+  contains only IPv6 CIDRs no longer starts an unrestricted IPv4 listener or
+  opens the WAN port for it.
+* **The engine never kills another user's socat.** Matching argv alone is no
+  longer treated as ownership; an unmarked process holding a port is reported
+  instead of killed.
+* **Stop stays stopped.** Pause, Resume, Restart and one-shot reconciles now
+  check the live engine marker, so they cannot silently revive forwards after
+  Stop. A direct SIGTERM also stops this engine's workers.
+
+### Hardening
+
+* **Firewall rules follow real listeners.** A port is no longer opened when the
+  generator emitted no listener for it; only the address families that were
+  actually started appear in the generated source allowlists.
+* Port ranges are capped at **256** in both the backend and the UI, and the
+  conflict detector uses the same limit.
+* UI validation for CIDRs, multicast groups and socket paths matches the
+  generator, so an imported rule cannot be accepted by the form and then
+  silently skipped.
+* Self-update uses an atomic install lock, so two browsers cannot start two
+  root package installs at once. The CI `build` job now waits for host tests.
+
+### Observability and UI
+
+* Per-rule traffic rate, total and a one-hour sparkline are read from an
+  engine-owned nft counter table that firewall reloads cannot reset.
+* Status polling uses a generation counter: an older response cannot overwrite
+  a newer action result, and a failed RPC no longer pretends the engine stopped.
+* Down-reasons stay visible in the table after refresh; a failed Save & Apply
+  on leaving the page keeps your edits and shows the error.
+* Right-to-left layouts use logical direction properties. Four backend messages
+  gained translations in all eight languages.
+
+### Fixes
+
+* `ssl_verify`, `firewall_accept`, schedule and port validation are consistent
+  across UCI, generator and UI.
+* Installation validates the engine before touching `/etc`, rolls back with
+  rename, and the legacy-init migration no longer removes unrelated services.
+* Test suites gained assertions for the above; two tautological router checks
+  and a silent simulator skip were removed.
+
 ## V7 (2026-10-26)
 
 ### Security

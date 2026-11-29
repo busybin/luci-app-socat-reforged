@@ -262,6 +262,10 @@ for m in rule_log migrate_scan; do
 		"$(grep -c "$m: {" "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
 done
 
+# ucode has no global String(): a stray String() only fails at runtime on the router
+check 'the backend never calls ucode-missing String()' 0 \
+	"$(grep -c 'String(' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc" || true)"
+
 # generated test scratch must never become a tracked artifact (11-28 red team)
 check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
 check 'no scratch directory is tracked' 0 "$(git -C "$REPO" ls-files | grep -c '/\.work-' || true)"
