@@ -289,6 +289,7 @@ function trDetail(s) {
 	case 'unknown action':
 	case 'bad section id':
 	case 'no such rule':
+	case 'engine is stopped':
 	case 'minutes must be 1-10080':
 	case 'log file not created yet':
 	case 'GitHub could not be reached':

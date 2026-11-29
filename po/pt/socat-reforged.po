@@ -1536,3 +1536,6 @@ msgstr "Datagrama multicast enviado (sem handshake para verificar)"
 
 msgid "Could not save changes: %s"
 msgstr "Não foi possível salvar as alterações: %s"
+
+msgid "engine is stopped"
+msgstr "O motor está parado"

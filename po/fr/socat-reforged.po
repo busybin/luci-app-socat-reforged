@@ -1536,3 +1536,6 @@ msgstr "Datagramme multicast envoyé (aucun échange à vérifier)"
 
 msgid "Could not save changes: %s"
 msgstr "Impossible d’enregistrer les modifications : %s"
+
+msgid "engine is stopped"
+msgstr "Le moteur est arrêté"

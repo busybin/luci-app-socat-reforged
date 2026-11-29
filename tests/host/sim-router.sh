@@ -50,7 +50,7 @@ prepare() { # prepare <scenario>
 	sed -i "s|^CFG=.*|CFG=$SIM/etc/socat|"          "$SIM/socat-boot.sh"
 	sed -i "s|^HB=.*|HB=$SIM/run/socat-reforged.hb|" "$SIM/socat-boot.sh"
 	sed -i "s|^LOGF=.*|LOGF=$SIM/engine-logfile.log|" "$SIM/socat-boot.sh"
-	sed -i "s|^MARKER=.*|MARKER=SOCAT_SIM_MARKER|"  "$SIM/socat-boot.sh"
+	sed -i "s|^MARKER=.*|MARKER=SOCAT_SIM_MARKER=1|" "$SIM/socat-boot.sh"
 	sed -i "s|^\([[:space:]]*\)SOCAT_REFORGED=1 |\1SOCAT_SIM_MARKER=1 |" "$SIM/socat-boot.sh"
 	# the engine resolves tools first from its own PATH; put the sandbox in front
 	sed -i "s|^PATH=.*|PATH=$SIM/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" "$SIM/socat-boot.sh"

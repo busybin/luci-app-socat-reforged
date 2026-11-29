@@ -1536,3 +1536,6 @@ msgstr "マルチキャスト データグラムを送信しました（確認�
 
 msgid "Could not save changes: %s"
 msgstr "変更を保存できませんでした: %s"
+
+msgid "engine is stopped"
+msgstr "エンジンは停止しています"
