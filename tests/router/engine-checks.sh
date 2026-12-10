@@ -137,11 +137,12 @@ wait_alive "$S" 0
 reconcile_now
 wait_alive "$S" 0
 ck "conflicting rule: nothing alive" 0 "$(alive "$S")"
-# the reason has to survive the rule being parked (after enough failed starts
-# it has no state line at all), so ask the backend, not the state file
-has "conflicting rule: bind error reported" "Address in use" \
-	"$(ubus call luci.socat-reforged status 2>/dev/null \
-		| jsonfilter -e "@.rules[@.sid='$S'].error" 2>/dev/null)"
+# The generator owns conflicts now: the later rule is warned about and
+# skipped at emit time, so no bind is attempted and no "Address in use"
+# ever reaches a worker's stderr.  The reason lives in the engine log
+# warning ("listen port N already used by <sid>, skip") instead.
+has "conflicting rule: conflict warning reported" "already used by" \
+	"$(grep 'already used by' /var/log/socat-reforged.log 2>/dev/null | tail -n 20)"
 
 # ------------------------------------------------------- bad values refused ---
 B=$(sid badport)
