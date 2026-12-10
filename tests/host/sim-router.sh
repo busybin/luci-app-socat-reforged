@@ -58,7 +58,7 @@ prepare() { # prepare <scenario>
 		[ -f "$pf" ] || continue
 		p=$(cat "$pf" 2>/dev/null)
 		case "$p" in (*[!0-9]*|'') continue ;; esac
-		if [ -r "/proc/$p/cmdline" ] && tr '\0' ' ' < "/proc/$p/cmdline" | grep -q socat; then
+		if [ -r "/proc/$p/cmdline" ] && tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -q socat; then
 			kill "$p" 2>/dev/null
 		fi
 	done
