@@ -86,5 +86,29 @@ if [ "$(cat "$WORK/exit-reason" 2>/dev/null)" = 'signal TERM' ]; then ok; else b
 
 check 'the trap tears down workers and rules before exiting' 1 "$([ -f "$WORK/teardown-ran" ] && echo 1 || echo 0)"
 
+# log_rate on a freshly booted box: uptime < interval must not suppress the
+# first line (there is no rate file yet; treating "never logged" as "logged
+# at uptime 0" ate every rate-limited warning for the first interval after
+# boot - CI caught this via the sim clash warning vanishing from the log).
+mkdir -p "$WORK/ratelog"
+{
+	awk '/^is_uint\(\)/,/^}/' "$ENGINE"
+	awk '/^log_rate\(\)/,/^}/' "$ENGINE"
+} > "$WORK/rate.sh"
+RATELOG="$WORK/ratelog" FAKE_UPTIME=100
+uptime_s() { echo "$FAKE_UPTIME"; }
+log() { echo "$1" >> "$WORK/rate.log"; }
+# shellcheck disable=SC1090
+. "$WORK/rate.sh"
+: > "$WORK/rate.log"
+log_rate fresh 900 'first warning'
+check 'log_rate logs the first line on a fresh boot' 1 "$(grep -c 'first warning' "$WORK/rate.log")"
+log_rate fresh 900 'second warning'
+check 'log_rate suppresses an immediate repeat' 1 "$(grep -c 'warning' "$WORK/rate.log")"
+check 'log_rate repeat was the suppressed one' 0 "$(grep -c 'second warning' "$WORK/rate.log")"
+FAKE_UPTIME=1001
+log_rate fresh 900 'third warning'
+check 'log_rate logs again after the interval' 1 "$(grep -c 'third warning' "$WORK/rate.log")"
+
 rm -rf "$WORK"
 summary 'engine signal handling'

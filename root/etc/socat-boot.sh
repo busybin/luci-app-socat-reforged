@@ -197,10 +197,13 @@ log_rate() {
 	local f="$RATELOG/$key" last now
 	[ -n "$iv" ] || iv=300
 	now=$(uptime_s)
-	last=0
+	last=""
 	[ -f "$f" ] && read -r last < "$f" 2>/dev/null
-	is_uint "$last" || last=0
-	if [ $((now - last)) -lt "$iv" ]; then
+	# No rate file yet must log immediately: treating it as "last logged at
+	# uptime 0" suppressed every rate-limited line for the first interval
+	# after boot (CI caught this: on a freshly booted runner the generator
+	# clash warning never reached the log).  Same for unparsable content.
+	if is_uint "$last" && [ $((now - last)) -lt "$iv" ]; then
 		return 1
 	fi
 	echo "$now" > "$f" 2>/dev/null
