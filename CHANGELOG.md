@@ -1,5 +1,43 @@
 # Changelog
 
+## V9 (2026-12-10)
+
+### Security
+
+* **Stop can no longer be undone by a reconcile that was already
+  running.** Stopping the engine and one-shot reconciles now share one
+  lock and a stopped marker, so a hotplug or manual reconcile that
+  started just before Stop cannot bring every forward back.
+* **Firewall sync fails closed.** Every generated rule write is
+  checked and counted; a rule whose port could not be written is
+  rolled back instead of being committed half-open, and a failed
+  firewall reload is retried with backoff instead of marked OK.
+
+### Fixes
+
+* **Two rules on one listen port no longer flap.** The generator keeps
+  the first claim and warns about (and skips) the later rule instead
+  of emitting both and letting one die on bind.
+* **A malformed IPv6 allowlist entry no longer breaks the whole
+  firewall sync.** Entries are structurally validated per rule.
+* **Leading-zero addresses are normalized everywhere.** socat reads
+  `010.0.0.1` as octal while the firewall reads decimal; targets,
+  bind addresses and proxy servers now agree in both places.
+* **A corrupt config is reported as a config error** instead of an
+  empty rule list with a healthy-looking engine.
+* **The Diagnose dialog shows its port-owner row again**, and the
+  navigation guard and update installer no longer stack duplicate
+  handlers or double-fire.
+
+### Hardening
+
+* The package now depends on `firewall4` and `nftables` explicitly,
+  and the app ACL no longer grants the `reload` method (it remains
+  available to root-tailored ACLs).
+* Translations synchronized: 13 strings added in all eight languages,
+  3 dead strings removed; the catalogue check now also compares the
+  template against the strings the view actually uses.
+
 ## V8 (2026-11-29)
 
 ### Security
