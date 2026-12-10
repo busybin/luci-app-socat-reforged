@@ -131,7 +131,7 @@ jobs:
           # The directory publishes a sha256sums file: verify the tarball
           # against it before anything from it gets built into a release.
           wget -qO- --timeout=60 --tries=3 "$DIR/sha256sums" > sha256sums.dl
-          awk -v f="$FILE" '$2 == f || $2 == "*" f' sha256sums.dl > sdk.sha256
+          awk -v f="$FILE" '$2 == f || $2 == "*" f {print $1 "  sdk.tar.zst"}' sha256sums.dl > sdk.sha256
           test -s sdk.sha256 || { echo "no sha256sums entry for $FILE"; exit 1; }
           sha256sum -c sdk.sha256
           mkdir -p sdk
