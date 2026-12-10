@@ -30,6 +30,7 @@ cleanup_test_sections() {
 		uci -q delete "socat.$S" 2>/dev/null
 	done
 	uci commit socat 2>/dev/null
+	for p in $(pgrep -f 'TCP-LISTEN:21064' 2>/dev/null); do kill "$p" 2>/dev/null; done
 }
 trap cleanup_test_sections EXIT
 
@@ -398,7 +399,15 @@ ck "the schedule verdict goes with the rule" 0 \
 # generator then drops it, status says "stopped", and Resume (or any edit)
 # gives it a fresh counter.
 AS=$(sid auto)
-ASP=$(awk 'NR==2 && $3!=""{print $3; exit}' "$R/state")   # held by another rule
+# The busy port must be held by something the generator does NOT own:
+# since the emit-time conflict registry, a port held by another rule
+# is warned about and skipped before any bind is attempted, so the
+# rule would never fail a start and never park.  An external holder
+# gives the genuine "cannot bind, retry, park" path verified here.
+ASP=21064
+socat TCP-LISTEN:$ASP,reuseaddr,fork TCP:192.0.2.1:81 >/dev/null 2>&1 &
+HOLDER=$!
+sleep 1
 uci set "socat.$AS=config" >/dev/null
 uci set "socat.$AS.enable=1" >/dev/null
 uci set "socat.$AS.proto=tcp" >/dev/null
@@ -475,6 +484,7 @@ ck "resume clears the park" 0 "$([ -f "$R/autostop/$AS" ] && echo 1 || echo 0)"
 # from scratch instead of continuing at the value that parked it
 ck "resume resets the failure counter" 1 \
 	"$(cat "$R/starts/$AS"-* 2>/dev/null | awk '$3<=2{n++} END{print (n>0)?1:0}')"
+kill "$HOLDER" 2>/dev/null
 uci -q delete "socat.$AS" >/dev/null
 uci commit socat
 reconcile_now
