@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.socat-reforged": [ "start", "stop", "restart", "reload", "rule_restart", "rule_pause", "rule_resume", "log_clear", "test" ]
+				"luci.socat-reforged": [ "start", "stop", "restart", "rule_restart", "rule_pause", "rule_resume", "log_clear", "test" ]
 			},
 			"uci": [ "socat" ]
 		}

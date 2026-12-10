@@ -10,22 +10,38 @@
 #            and its workers), then let the engine clean up: it only ever
 #            kills the workers it started itself.
 #  restart : a full service restart (stop + start)
+#
+# Exit status is real: a step that fails makes ctl fail, so the caller
+# (LuCI button / ubus) can tell the user the engine did not stop or start.
 SERVICE=socat-reforged
 [ -x /etc/init.d/socat-reforged ] || SERVICE=socat
 
+fail() {
+	echo "socat-reforged-ctl: $*" >&2
+	exit 1
+}
+
 case "$1" in
 	start)
-		/etc/init.d/$SERVICE start >/dev/null 2>&1
+		/etc/init.d/$SERVICE start >/dev/null 2>&1 \
+			|| fail "starting the $SERVICE service failed"
 		;;
 	stop)
-		ubus call service delete '{"name":"'"$SERVICE"'"}' >/dev/null 2>&1
-		for p in $(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh$' 2>/dev/null); do
+		ubus call service delete '{"name":"'"$SERVICE"'"}' >/dev/null 2>&1 \
+			|| fail "could not unregister the $SERVICE service (ubus); the engine may respawn - try again"
+		# Kill the loop *and* any one-shot reconcile in flight: a queued
+		# reconcile that survives this used to rebuild the run dir and
+		# respawn workers after cleanup (the engine's stopped marker +
+		# lock now also guard that path, this is the belt to its braces).
+		for p in $(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh( |$)' 2>/dev/null); do
 			kill -9 "$p" 2>/dev/null
 		done
-		/etc/socat-boot.sh cleanup >/dev/null 2>&1
+		/etc/socat-boot.sh cleanup >/dev/null 2>&1 \
+			|| fail "engine cleanup failed; workers or firewall rules may remain"
 		;;
 	restart)
-		/etc/init.d/$SERVICE restart >/dev/null 2>&1
+		/etc/init.d/$SERVICE restart >/dev/null 2>&1 \
+			|| fail "restarting the $SERVICE service failed"
 		;;
 	status)
 		/etc/socat-boot.sh status

@@ -351,11 +351,16 @@ if (up1.ok === true) {
 	/* the stored answer must be re-evaluated against what is installed *now*:
 	 * after an update the six-hour cache kept offering the release that had
 	 * just been installed */
-	const CACHE = '/tmp/socat-reforged-update-cache.json';
+	/* the backend cache lives in its root-owned runtime dir; writing
+	 * the fake to /tmp (as this test used to) left the real cache
+	 * untouched, so update_check served the genuine cached answer and
+	 * every assertion below passed against the wrong file */
+	const CACHE = '/var/run/socat-reforged-update/update-cache.json';
 	const saved = readfile(CACHE);
 	const fake = { ok: true, current: '0-1', latest_tag: 'V0', latest: '0',
 		update_available: true, release_url: '', published_at: '', notes: '',
 		assets: [], checked: time(), cached: false };
+	fs.mkdir('/var/run/socat-reforged-update', 0o700);
 	writefile(CACHE, sprintf('%J', fake));
 	const up3 = obj.update_check.call({ args: {} });
 	ck('a cached answer is served from the cache', true, up3.cached === true);

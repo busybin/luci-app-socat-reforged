@@ -228,9 +228,6 @@ msgstr "无法连接 GitHub"
 msgid "GitHub returned an unexpected answer"
 msgstr "GitHub 返回了意外的内容"
 
-msgid "Grant access to Socat Reforged (custom UCI socat forwarding page)"
-msgstr "授予访问 Socat Reforged（自定义 UCI socat 转发页面）的权限"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1021
 msgid "IPv4 and IPv6"
 msgstr "IPv4 和 IPv6"
@@ -579,10 +576,6 @@ msgstr "TLS 私钥"
 msgid "Target"
 msgstr "目标"
 
-#: htdocs/luci-static/resources/view/network/socat-reforged.js:898
-msgid "Target port"
-msgstr "目标端口"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:921
 msgid "Test"
 msgstr "测试"
@@ -812,9 +805,6 @@ msgstr "失败"
 #, javascript-format
 msgid "installed: %s"
 msgstr "已安装：%s"
-
-msgid "listen_port must be 1-65535"
-msgstr "listen_port 必须在 1-65535 之间"
 
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:192
 msgid "listen_port must be 1-65535 or a range"
@@ -1523,3 +1513,42 @@ msgstr "无法保存更改：%s"
 
 msgid "engine is stopped"
 msgstr "引擎已停止"
+
+msgid "Could not delete the forward: %s"
+msgstr "无法删除该转发：%s"
+
+msgid "Import failed: could not read the file."
+msgstr "导入失败：无法读取该文件。"
+
+msgid "Import failed: more than 500 rules in one file."
+msgstr "导入失败：单个文件中的规则超过 500 条。"
+
+msgid "Import failed: the file is larger than 256 KiB."
+msgstr "导入失败：文件大于 256 KiB。"
+
+msgid "Installing needs an administrator (root) session; the button is visible to every account that can open this page."
+msgstr "安装需要管理员（root）会话；此按钮对所有能打开本页面的账户可见。"
+
+msgid "Update requires an administrator (root) session."
+msgstr "更新需要管理员（root）会话。"
+
+msgid "a multicast target needs mcast_dst_group and mcast_dst_port"
+msgstr "组播目标需要填写 mcast_dst_group 和 mcast_dst_port"
+
+msgid "a unix target needs an absolute dst_unix_path"
+msgstr "Unix 目标需要填写绝对路径 dst_unix_path"
+
+msgid "an IPv4 target needs dest_proto tcp4/udp4"
+msgstr "IPv4 目标需要将 dest_proto 设为 tcp4/udp4"
+
+msgid "an IPv6 target needs dest_proto tcp6/udp6/ssl"
+msgstr "IPv6 目标需要将 dest_proto 设为 tcp6/udp6/ssl"
+
+msgid "multicast group must be in 224.0.0.0-239.255.255.255"
+msgstr "组播组必须在 224.0.0.0-239.255.255.255 范围内"
+
+msgid "proxy server cannot be an IPv6 address"
+msgstr "代理服务器不能使用 IPv6 地址"
+
+msgid "ssl_cert and ssl_key must be set together"
+msgstr "ssl_cert 和 ssl_key 必须同时设置"

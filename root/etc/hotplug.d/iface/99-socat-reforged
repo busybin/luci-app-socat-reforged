@@ -29,5 +29,15 @@ read -r pid st < /var/run/socat-reforged/engine.alive 2>/dev/null
 [ -n "$pid" ] && [ -n "$st" ] || exit 0
 [ "$(proc_starttime "$pid" 2>/dev/null)" = "$st" ] || exit 0
 kill -0 "$pid" 2>/dev/null || exit 0
+# Debounce: a reconcile already running (the loop's pass or a one-shot
+# from an earlier event) covers this event too - worst case the loop
+# re-checks within one cycle.  Without this, an interface flap storm
+# serialises a full init_once (uci/ip forks) behind the lock per event.
+lp=""; lst=""
+read -r lp lst < /var/run/socat-reforged/reconcile.lock/pid 2>/dev/null
+if [ -n "$lp" ] && [ -n "$lst" ] && kill -0 "$lp" 2>/dev/null \
+   && [ "$(proc_starttime "$lp" 2>/dev/null)" = "$lst" ]; then
+	exit 0
+fi
 /etc/socat-boot.sh reconcile >/dev/null 2>&1
 exit 0

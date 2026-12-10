@@ -127,6 +127,8 @@ TRAFSPEC=$RUNDIR/traffic.spec    # rule set the live table was built from
 TRAFOK=$RUNDIR/traffic.ok        # present while the counter table is installed
 HB=/var/run/socat-reforged.hb
 ALIVE_MARK=$RUNDIR/engine.alive    # present only while our loop is running
+STOPPED_MARK=$RUNDIR/stopped       # present after Stop/cleanup: one-shot reconciles must not revive us
+REC_LOCKDIR=$RUNDIR/reconcile.lock # serialises every reconcile (loop, one-shots, cleanup)
 GPROG=/usr/libexec/socat-reforged-gen.awk
 ZONES_AWK=/usr/libexec/socat-reforged-zones.awk
 VERF=/usr/libexec/socat-reforged-version
@@ -297,6 +299,51 @@ same_file() { # same_file <a> <b> - true when both exist with identical content
 }
 
 copy_file() { cp -f "$1" "$2" 2>/dev/null; }
+
+# Copy via a same-directory temp file + rename, so a reader (the LuCI
+# backend) never sees a half-written state file.
+atomic_copy() { # <src> <dst>
+	local tmp
+	[ -f "$1" ] || return 1
+	tmp=$($MKTEMP_BIN "${2}.tmp.XXXXXX" 2>/dev/null) || return 1
+	if cp -f "$1" "$tmp" 2>/dev/null && mv -f "$tmp" "$2" 2>/dev/null; then
+		return 0
+	fi
+	rm -f "$tmp" 2>/dev/null
+	return 1
+}
+
+# Sweep leftovers of a previous, killed-mid-write generation: private gen
+# dirs and state temps older than two minutes (a live generation never
+# reaches that age), plus pid-registry files pointing at dead processes.
+sweep_orphans() {
+	local f pid
+	[ -d "$RUNDIR" ] || return 0
+	$FIND_BIN "$RUNDIR" -maxdepth 1 -type d -name 'gen.tmp.*' -mmin +2 \
+		-exec rm -rf {} + 2>/dev/null
+	$FIND_BIN "$RUNDIR" -maxdepth 1 -type f -name 'state.*' -mmin +2 \
+		-exec rm -f {} + 2>/dev/null
+	for f in "$PIDDIR"/*; do
+		[ -f "$f" ] || continue
+		pid=""
+		read -r pid < "$f" 2>/dev/null
+		[ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null && rm -f "$f" 2>/dev/null
+	done
+	return 0
+}
+
+# Trim oversized per-listener stderr files (a rejected-peer flood is one
+# warning per attempt).  Runs on every health check, including the memory
+# critical path below, where the pressure is caused by exactly this growth.
+trim_err_files() {
+	local f
+	[ -d "$ERRDIR" ] || return 0
+	for f in $($FIND_BIN "$ERRDIR" -type f -size +64k 2>/dev/null); do
+		[ -f "$f" ] || continue
+		$TAIL_BIN -c 8192 "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null
+	done
+	return 0
+}
 line_count() { local n=0; [ -f "$1" ] && n=$(wc -l < "$1"); echo "$n"; }
 
 # ------------------------------------------------- desired state generation ---
@@ -716,32 +763,147 @@ kill_workers() { # stop every worker of ours (TERM, then KILL)
 	done
 }
 
-# ------------------------------------------------------------- reconcile ----
+# TERM a worker and, first, every child it forked.  socat `,fork` children
+# share the listener's argv and keep forwarding an established connection
+# after the listener dies (reparented to init), so killing only the listener
+# pid leaves a deleted/edited rule forwarding to the old target indefinitely.
+kill_subtree() { # <pid>
+	local p
+	for p in $($PGREP_BIN -P "$1" 2>/dev/null); do
+		kill_subtree "$p"
+	done
+	kill "$1" 2>/dev/null
+}
 
-reconcile() {
-	local lockdir="$RUNDIR/reconcile.lock" i=0 lp sp
+# TERM every *marked* worker carrying argv key $1 (listener, its fork
+# children and orphans already reparented to init, which still appear in
+# $SCAN with the same key).  Sets $KILLED_N.  Workers are only ever killed
+# when marked (started by us); an unmarked socat is never touched.
+kill_key_workers() { # <key>
+	local p k m
+	KILLED_N=0
+	scan_workers
+	while IFS="$TAB" read -r p k m; do
+		[ "$m" = "1" ] || continue
+		[ "$k" = "$1" ] || continue
+		kill_subtree "$p"
+		KILLED_N=$((KILLED_N + 1))
+	done <<EOF
+$SCAN
+EOF
+	return 0
+}
+
+# ------------------------------------------------------------- reconcile ----
+# The lock directory holds "pid starttime" in its pid file and is identified
+# by (pid, starttime, inode).  Clearing a stale lock re-verifies that exact
+# identity right before removal, so two waiters that both noticed the old
+# holder die cannot delete a fresh lock and end up reconciling in parallel.
+# A recycled pid whose starttime differs from the record is stale, never a
+# reason to wait forever.
+
+REC_LOCK_HELD=0
+REC_LOCK_DEPTH=0
+
+lock_identity() { # <dir> -> "<pid> <starttime> <inode>" (pid may be empty)
+	local d="$1" pid st ino
+	pid=""; st=""; ino=""
+	[ -d "$d" ] || return 1
+	[ -f "$d/pid" ] && read -r pid st < "$d/pid" 2>/dev/null
+	set -- $(ls -id "$d" 2>/dev/null)
+	ino="${1:-}"
+	printf '%s %s %s\n' "$pid" "$st" "$ino"
+}
+
+lock_stale() { # <dir> -> 0 when the recorded holder is provably gone/recycled
+	local d="$1" pid st cur cmd
+	[ -d "$d" ] || return 0
+	pid=""; st=""
+	[ -f "$d/pid" ] && read -r pid st < "$d/pid" 2>/dev/null
+	[ -n "$pid" ] || return 1
+	kill -0 "$pid" 2>/dev/null || return 0
+	if [ -n "$st" ]; then
+		cur=$(proc_starttime "$pid" 2>/dev/null) || return 0
+		[ "$cur" = "$st" ] || return 0
+	else
+		# legacy pid-only record: fall back to the cmdline identity
+		cmd=""
+		read -r cmd < "/proc/$pid/cmdline" 2>/dev/null
+		case "$cmd" in *socat-boot.sh*) ;; *) return 0 ;; esac
+	fi
+	return 1
+}
+
+lock_clear_if_same() { # <dir> <identity from lock_identity>
+	local now
+	now=$(lock_identity "$1") || return 1
+	[ "$now" = "$2" ] || return 1
+	rm -rf "$1" 2>/dev/null
+}
+
+acquire_reconcile_lock() {
+	local i=0 ident ident2
+	if [ "$REC_LOCK_HELD" = "1" ]; then
+		REC_LOCK_DEPTH=$((REC_LOCK_DEPTH + 1))
+		return 0
+	fi
 	mkrun
-	while ! mkdir "$lockdir" 2>/dev/null; do
+	while ! mkdir "$REC_LOCKDIR" 2>/dev/null; do
 		i=$((i + 1))
-		lp=""
-		[ -f "$lockdir/pid" ] && read -r lp < "$lockdir/pid" 2>/dev/null
-		if [ -n "$lp" ] && ! kill -0 "$lp" 2>/dev/null; then
-			log "reconcile: clearing stale lock (pid $lp gone)"
-			rm -rf "$lockdir"
-			continue
+		if lock_stale "$REC_LOCKDIR"; then
+			ident=$(lock_identity "$REC_LOCKDIR")
+			if lock_clear_if_same "$REC_LOCKDIR" "$ident"; then
+				log "reconcile: clearing stale lock"
+				continue
+			fi
+		elif [ "$i" -ge 3 ]; then
+			# No pid yet: the holder sits between mkdir and writing its pid.
+			# Only clear when the directory is unchanged across a second
+			# look, so a just-created lock is never deleted from under its
+			# owner.
+			ident=$(lock_identity "$REC_LOCKDIR")
+			case "$ident" in
+			" "*)
+				sleep 2
+				ident2=$(lock_identity "$REC_LOCKDIR" 2>/dev/null)
+				if [ "$ident2" = "$ident" ] && lock_clear_if_same "$REC_LOCKDIR" "$ident"; then
+					continue
+				fi
+				;;
+			esac
 		fi
-		if [ -z "$lp" ] && [ "$i" -ge 3 ]; then
-			rm -rf "$lockdir"
-			continue
-		fi
-		[ "$i" -ge 20 ] && { log "reconcile busy, skip"; return 0; }
+		[ "$i" -ge 20 ] && { log "reconcile busy, skip"; return 1; }
 		sleep 1
 	done
-	echo $$ > "$lockdir/pid"
+	printf '%s %s\n' "$$" "$(proc_starttime "$$" 2>/dev/null)" > "$REC_LOCKDIR/pid" 2>/dev/null
+	REC_LOCK_HELD=1
+	REC_LOCK_DEPTH=1
+	return 0
+}
 
+release_reconcile_lock() {
+	local pid
+	[ "$REC_LOCK_HELD" = "1" ] || return 0
+	REC_LOCK_DEPTH=$((REC_LOCK_DEPTH - 1))
+	[ "$REC_LOCK_DEPTH" -gt 0 ] && return 0
+	REC_LOCK_HELD=0
+	pid=""
+	[ -f "$REC_LOCKDIR/pid" ] && read -r pid _ < "$REC_LOCKDIR/pid" 2>/dev/null
+	[ "$pid" = "$$" ] && rm -rf "$REC_LOCKDIR" 2>/dev/null
+	return 0
+}
+
+reconcile() {
+	acquire_reconcile_lock || return 0
+	if [ -f "$STOPPED_MARK" ]; then
+		# Stop/cleanup won the lock first: a pass that was queued behind
+		# cleanup must not resurrect workers or firewall rules.
+		log_rate "stopped" 600 "engine stopped; not reconciling (start the service to resume)"
+		release_reconcile_lock
+		return 0
+	fi
 	reconcile_pass
-
-	rm -rf "$lockdir"
+	release_reconcile_lock
 	return 0
 }
 
@@ -766,7 +928,7 @@ all_listeners_alive() {
 
 reconcile_pass() {
 	local line sid kind port key cmd pid errf e reg rc seen dups sf sc se sfail _x
-	local spawned=0 killed=0 remarked=0 kill_it NOW
+	local spawned=0 killed=0 remarked=0 kill_it NOW dupdone sight rest
 
 	[ -f "$CFG" ] || { log_rate "nocfg" 3600 "WARN: $CFG missing, nothing to reconcile"; return 0; }
 	[ -x "$SOCAT_BIN" ] || { log_rate "nosocat" 3600 "WARN: $SOCAT_BIN missing, cannot start forwards"; return 0; }
@@ -777,7 +939,8 @@ reconcile_pass() {
 
 	# ---- fast path: nothing changed and everything is still running -------
 	if same_file "$DESF" "$CACHEF" && [ $((CYCLE % FULL_EVERY)) -ne 0 ] && all_listeners_alive; then
-		copy_file "$STATEC" "$STATEF"
+		atomic_copy "$STATEC" "$STATEF"
+		sync_firewall
 		return 0
 	fi
 
@@ -790,7 +953,6 @@ reconcile_pass() {
 	# with a properly marked worker.
 	while IFS="$TAB" read -r pid key m; do
 		[ -n "$pid" ] || continue
-		kill_it=0
 		case "$DES_KEYS" in
 			*" $key "*)
 				# An identical argv is NOT proof of ownership.  A user's own
@@ -799,17 +961,23 @@ reconcile_pass() {
 				[ "$m" != "1" ] && log_rate "unmarked" 3600 \
 					"WARN: an unmarked socat holds one of our listen keys; leaving it alone"
 				;;
-			*)
-				# not wanted any more: only ever stop our own
-				[ "$m" = "1" ] && kill_it=1
-				;;
 		esac
-		if [ "$kill_it" = "1" ]; then
-			kill "$pid" 2>/dev/null
-			killed=$((killed + 1))
-		fi
 	done <<EOF
 $LISTENERS
+EOF
+	# Stop unwanted keys over the full worker scan (not just listeners):
+	# fork children and orphans of a removed rule carry its key and must
+	# die with it, or they keep forwarding to the old target.
+	dupdone=""
+	while IFS="$TAB" read -r pid key m; do
+		[ "$m" = "1" ] || continue
+		case "$DES_KEYS" in *" $key "*) continue ;; esac
+		case "$dupdone" in *"|$key|"*) continue ;; esac
+		dupdone="$dupdone|$key|"
+		kill_key_workers "$key"
+		killed=$((killed + KILLED_N))
+	done <<EOF
+$SCAN
 EOF
 	[ "$killed" -gt 0 ] && sleep 1
 
@@ -832,10 +1000,15 @@ EOF
 $LISTENERS
 EOF
 	if [ -n "$dups" ]; then
+		dupdone=""
 		while IFS="$TAB" read -r pid key m; do
 			[ -n "$pid" ] || continue
 			[ "$m" = "1" ] || continue
-			case "$dups" in *"|$key|"*) kill "$pid" 2>/dev/null; killed=$((killed + 1)) ;; esac
+			case "$dups" in *"|$key|"*) ;; *) continue ;; esac
+			case "$dupdone" in *"|$key|"*) continue ;; esac
+			dupdone="$dupdone|$key|"
+			kill_key_workers "$key"
+			killed=$((killed + KILLED_N))
 		done <<EOF
 $LISTENERS
 EOF
@@ -857,13 +1030,21 @@ EOF
 		if [ -n "$pid" ]; then
 			# keep the registry honest: a reused port must not keep a dead pid
 			echo "$pid" > "$PIDDIR/$sid-$kind-$port"
-			# a healthy listener resets the consecutive-failure counter
-			sc=0; se=0; sfail=0
-			[ -f "$sf" ] && read -r sc se sfail _x < "$sf" 2>/dev/null
+			# A healthy listener gets its consecutive-failure counter reset
+			# only after it was seen alive at two consecutive passes: a
+			# listener that flaps (alive once, dead by the next pass) must
+			# keep counting towards auto-stop instead of resetting forever.
+			sc=0; se=0; sfail=0; sight=0; rest=""
+			[ -f "$sf" ] && read -r sc se sfail rest < "$sf" 2>/dev/null
+			set -- $rest
+			sight="${2:-0}"
 			case "$sc" in ''|*[!0-9]*) sc=1 ;; esac
 			case "$se" in ''|*[!0-9]*) se=$NOW ;; esac
 			case "$sfail" in ''|*[!0-9]*) sfail=0 ;; esac
-			[ "$sfail" = 0 ] || echo "$sc $se 0 $sid" > "$sf"
+			case "$sight" in ''|*[!0-9]*) sight=0 ;; esac
+			sight=$((sight + 1))
+			if [ "$sfail" != "0" ] && [ "$sight" -ge 2 ]; then sfail=0; fi
+			echo "$sc $se $sfail $sid $sight" > "$sf"
 			continue
 		fi
 		errf="$ERRDIR/$sid-$kind-$port.log"
@@ -881,6 +1062,14 @@ EOF
 				printf 'refusing to replace non-socket path\n' > "$errf"
 				continue
 			fi
+			# A socket with a live listener that is not ours (it would
+			# have been found as a live listener above) must not be
+			# unlinked and replaced underneath its owner.
+			if [ -S "$sp" ] && unix_in_listen "$sp"; then
+				log "WARN: $sid: $sp is already a listening socket of another process; refusing to replace it"
+				printf 'path already in use by a listening socket\n' > "$errf"
+				continue
+			fi
 			[ -S "$sp" ] && rm -f "$sp"
 			;;
 		esac
@@ -896,7 +1085,7 @@ EOF
 		case "$sfail" in ''|*[!0-9]*) sfail=0 ;; esac
 		sc=$((sc + 1))
 		sfail=$((sfail + 1))
-		echo "$sc $NOW $sfail $sid" > "$sf" 2>/dev/null
+		echo "$sc $NOW $sfail $sid 0" > "$sf" 2>/dev/null
 		if [ "$sfail" -ge "$AUTOSTOP_AFTER" ]; then
 			printf '%s\t%s\n' "$(autostop_sig "$sid")" "$sfail" > "$AUTOSTOPDIR/$sid" 2>/dev/null
 			reset_starts "$sid"
@@ -904,8 +1093,9 @@ EOF
 		fi
 	done < "$DESF"
 
-	copy_file "$DESF" "$CACHEF"
+	atomic_copy "$DESF" "$CACHEF"
 	publish_state
+	sync_firewall
 
 	if [ "$killed" -gt 0 ] || [ "$spawned" -gt 0 ]; then
 		log "reconcile: started=$spawned stopped=$killed listeners=$(line_count "$DESF") (ipv6=${IPV6:-none})"
@@ -917,7 +1107,7 @@ EOF
 #   line 1 : engine <loop_pid> <uptime> <listeners>
 #   rest   : <sid> <kind> <port> <pid|-> <error|->
 publish_state() {
-	local sid kind port key cmd pid e up rest lp sc se sfail _x stmp
+	local sid kind port key cmd pid e up rest lp sc se sfail _x sight stmp
 	stmp=$($MKTEMP_BIN "$RUNDIR/state.XXXXXX" 2>/dev/null) || return 1
 	scan_workers
 	listener_pids
@@ -937,10 +1127,14 @@ publish_state() {
 			# A listener that runs is no longer failing.  The fast path skips
 			# the spawn loop, so this is where a recovered counter is cleared.
 			if [ -n "$pid" ] && [ -f "$STARTSDIR/$sid-$kind-$port" ]; then
-				sc=0; se=0; sfail=0
+				sc=0; se=0; sfail=0; sight=0; _x=""
 				read -r sc se sfail _x < "$STARTSDIR/$sid-$kind-$port" 2>/dev/null
-				if [ "$sfail" != 0 ]; then
-					echo "$sc $se 0 $sid" > "$STARTSDIR/$sid-$kind-$port"
+				set -- $_x
+				sight="${2:-0}"
+				case "$sight" in ''|*[!0-9]*) sight=0 ;; esac
+				# same two-consecutive-sightings rule as the spawn loop
+				if [ "$sfail" != "0" ] && [ "$sight" -ge 2 ]; then
+					echo "$sc $se 0 $sid $sight" > "$STARTSDIR/$sid-$kind-$port"
 				fi
 			fi
 			e="-"
@@ -957,7 +1151,7 @@ publish_state() {
 	} > "$stmp"
 	# atomic replace: the LuCI backend reads this file while the loop writes it
 	if mv -f "$stmp" "$STATEF" 2>/dev/null; then
-		copy_file "$STATEF" "$STATEC"
+		atomic_copy "$STATEF" "$STATEC"
 	else
 		rm -f "$stmp"
 	fi
@@ -1109,14 +1303,28 @@ fw_clear_rules() {
 }
 
 fw_reload() {
-	"$FW4_BIN" check >/dev/null 2>&1 || return 1
-	/etc/init.d/firewall reload >/dev/null 2>&1
-	return 0
+	# Apply the committed firewall config to the kernel and report the real
+	# outcome; a failed reload is never silently turned into success.  When
+	# `fw4 check` fails we still attempt the reload: just before this call a
+	# fw_clear_rules may have removed exactly the lines that broke the
+	# check (making the config valid again), and after a clear an empty
+	# reload is what withdraws our rules from the kernel at all.  Truly
+	# deleting them from the kernel is impossible when an unrelated broken
+	# section keeps fw4 from loading anything; that is logged loudly.
+	if "$FW4_BIN" check >/dev/null 2>&1; then
+		/etc/init.d/firewall reload >/dev/null 2>&1 && return 0
+		log_rate "fwreload" 3600 "WARN: firewall reload failed after a successful fw4 check"
+		return 1
+	fi
+	/etc/init.d/firewall reload >/dev/null 2>&1 && return 0
+	log_rate "fwreload" 3600 "WARN: fw4 check failed and the firewall reload failed too; the kernel may still hold stale rules"
+	return 1
 }
 
 sync_firewall() {
 	[ -x "$FW4_BIN" ] || return 0
 	local sig zones zi n cnt proto s4 s6 ports zone name c stored st ssig now
+	local groups exp_ports actual_ports fw_write_failed
 	fw_ports
 	load_wan_zones
 	zones=$(printf '%s' "$WAN_ZONES" | $TR_BIN ' ' ',')
@@ -1130,6 +1338,19 @@ sync_firewall() {
 	# every FW_RETRY seconds).
 	if [ -z "$WAN_ZONES" ]; then
 		log_rate "nozone" 3600 "WARN: no firewall zone found for WAN device '${WAN_DEV:-?}'; not managing the firewall (check your zone/network config)"
+		# A zone that existed before must not leave our accept rules
+		# behind when it disappears.  Withdraw them once; an "ok" marker
+		# carrying this signature means that already happened.
+		if [ "$st" = "ok" ] && [ "$ssig" = "$sig" ]; then
+			return 0
+		fi
+		n=$($UCI_BIN show firewall 2>/dev/null | $GREP_BIN -c '^firewall\.socat_reforged_')
+		if [ -n "$n" ] && [ "$n" != "0" ]; then
+			fw_clear_rules
+			fw_reload || log_rate "nozonefw" 3600 "WARN: could not reload the firewall after removing our rules; stale rules may persist in the kernel"
+			log "firewall: no WAN zone any more, removed our accept rules"
+		fi
+		echo "ok 0 $sig" > "$FWSIG"
 		return 0
 	fi
 
@@ -1153,6 +1374,14 @@ sync_firewall() {
 
 	fw_clear_rules
 
+	# Every uci write is checked: a section that ends up with proto/src but
+	# no dest_port is a syntactically valid rule that accepts the port on
+	# *every* destination port, so a half-written rule must fail the whole
+	# sync instead of being committed.  After the commit we also verify
+	# the number of dest_port lines that actually landed.
+	fw_write_failed=0
+	exp_ports=0
+	groups=$(fw_groups)
 	if [ "$FW_N" -gt 0 ]; then
 		zi=0
 		for zone in $WAN_ZONES; do
@@ -1163,40 +1392,55 @@ sync_firewall() {
 				[ -n "$proto" ] || continue
 				n=$((n + 1))
 				name="socat_reforged_${proto}_${zi}_${n}"
-				$UCI_BIN set "firewall.$name=rule"
-				$UCI_BIN set "firewall.$name.name=socat-reforged ($proto)"
-				$UCI_BIN set "firewall.$name.src=$zone"
-				$UCI_BIN set "firewall.$name.proto=$proto"
-				$UCI_BIN set "firewall.$name.target=ACCEPT"
+				$UCI_BIN set "firewall.$name=rule" >/dev/null 2>&1 || fw_write_failed=1
+				$UCI_BIN set "firewall.$name.name=socat-reforged ($proto)" >/dev/null 2>&1 || fw_write_failed=1
+				$UCI_BIN set "firewall.$name.src=$zone" >/dev/null 2>&1 || fw_write_failed=1
+				$UCI_BIN set "firewall.$name.proto=$proto" >/dev/null 2>&1 || fw_write_failed=1
+				$UCI_BIN set "firewall.$name.target=ACCEPT" >/dev/null 2>&1 || fw_write_failed=1
 				for c in $ports; do
 					[ "$c" = "-" ] && continue
-					$UCI_BIN add_list "firewall.$name.dest_port=$c"
+					$UCI_BIN add_list "firewall.$name.dest_port=$c" >/dev/null 2>&1 || fw_write_failed=1
+					exp_ports=$((exp_ports + 1))
 				done
 				if [ "$s4" != "-" ]; then
 					for c in $(printf '%s' "$s4" | $TR_BIN ',' ' '); do
-						$UCI_BIN add_list "firewall.$name.src_ip=$c"
+						$UCI_BIN add_list "firewall.$name.src_ip=$c" >/dev/null 2>&1 || fw_write_failed=1
 					done
 				fi
 				if [ "$s6" != "-" ]; then
 					for c in $(printf '%s' "$s6" | $TR_BIN ',' ' '); do
-						$UCI_BIN add_list "firewall.$name.src_ip=$c"
+						$UCI_BIN add_list "firewall.$name.src_ip=$c" >/dev/null 2>&1 || fw_write_failed=1
 					done
 				fi
 			done <<EOF
-$(fw_groups)
+$groups
 EOF
+			[ "$fw_write_failed" = "1" ] && break
 		done
 	fi
-	$UCI_BIN commit firewall
+	if [ "$fw_write_failed" = "0" ]; then
+		$UCI_BIN commit firewall >/dev/null 2>&1 || fw_write_failed=1
+	fi
+	if [ "$fw_write_failed" = "0" ]; then
+		actual_ports=$($UCI_BIN show firewall 2>/dev/null | $GREP_BIN -c '^firewall\.socat_reforged_[^=]*\.dest_port=')
+		[ "$actual_ports" = "$exp_ports" ] || fw_write_failed=1
+	fi
 
-	if fw_reload; then
+	if [ "$fw_write_failed" = "0" ] && fw_reload; then
 		cnt=$($UCI_BIN show firewall 2>/dev/null | $GREP_BIN -c '^firewall\.socat_reforged_')
 		echo "ok $cnt $sig" > "$FWSIG"
 		log "firewall synced: zones[$WAN_ZONES] rules=$cnt"
 	else
+		# Undo in UCI *and* reload, so the removal also leaves the kernel;
+		# without the reload the old accept rules keep passing traffic
+		# while the log claims they are gone.
 		fw_clear_rules
+		if fw_reload; then
+			log "WARN: firewall sync failed, removed socat-reforged rules (retry in $((FW_RETRY / 60)) min)"
+		else
+			log "WARN: firewall sync failed and the reload after clearing failed too; stale rules may persist in the kernel until the next successful reload"
+		fi
 		echo "fail $now $sig" > "$FWSIG"
-		log "WARN: fw4 check failed, removed socat-reforged rules (retry in $((FW_RETRY / 60)) min)"
 	fi
 }
 
@@ -1217,30 +1461,53 @@ get_v6dev() {
 # Device that carries the default IPv4 route (falling back to IPv6) - this is
 # what "WAN" means on the box, whatever it is called.
 get_wandev() {
-	local line
+	local out line
 	WAN_DEV=""
-	line=$($IP_BIN route show default 2>/dev/null | head -1)
-	if [ -z "$line" ]; then
-		line=$($IP_BIN -6 route show default 2>/dev/null | head -1)
-	fi
-	[ -n "$line" ] || return 0
-	set -- $line
-	while [ $# -ge 2 ]; do
-		if [ "$1" = "dev" ]; then WAN_DEV="$2"; return 0; fi
-		shift
-	done
+	out=$($IP_BIN route show default 2>/dev/null)
+	[ -n "$out" ] || out=$($IP_BIN -6 route show default 2>/dev/null)
+	[ -n "$out" ] || return 0
+	# With multipath defaults the device is on the `nexthop ... dev X`
+	# lines, not on the `default` line itself; scanning only line 1
+	# leaves WAN_DEV empty (and the firewall unmanaged) forever.
+	while read -r line; do
+		set -- $line
+		while [ $# -ge 2 ]; do
+			if [ "$1" = "dev" ]; then WAN_DEV="$2"; return 0; fi
+			shift
+		done
+	done <<EOF
+$out
+EOF
 }
 
 # Firewall zones covering the WAN device.  Refreshed every FW_EVERY cycles and
 # cached in $RUNDIR/fw.zones; the result is part of the firewall signature, so
 # a zone rename triggers a rebuild.
 refresh_wan_zones() {
-	local out
+	local out rc tmpf
 	[ -f "$ZONES_AWK" ] || return 1
 	[ -n "$WAN_DEV" ] || return 1
 	out=$( { $UCI_BIN show network 2>/dev/null; echo "%FIREWALL%"; $UCI_BIN show firewall 2>/dev/null; } \
 		| "$AWK_BIN" -v dev="$WAN_DEV" -f "$ZONES_AWK" 2>/dev/null )
-	printf '%s\n' "$out" | awk 'NF && !seen[$0]++' > "$RUNDIR/fw.zones"
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		# Keep the last known-good zone list: a transient detection
+		# failure must not withdraw every accept rule or erase the cache.
+		log_rate "zonesfail" 3600 "WARN: WAN zone detection failed (awk exit $rc); keeping the previous zone list"
+		return 1
+	fi
+	if [ -z "$out" ]; then
+		# Detection ran but found nothing (e.g. the route device changed
+		# under us).  Keep the cache too: sync_firewall withdraws our
+		# rules when the cached list is empty, and a momentary empty
+		# result here would flap the firewall on every cycle.
+		log_rate "zonesempty" 3600 "WARN: no firewall zone found for WAN device '$WAN_DEV'; keeping the previous zone list"
+		return 1
+	fi
+	tmpf="$RUNDIR/fw.zones.tmp.$$"
+	printf '%s\n' "$out" | awk 'NF && !seen[$0]++' > "$tmpf" 2>/dev/null \
+		&& mv -f "$tmpf" "$RUNDIR/fw.zones" 2>/dev/null
+	rm -f "$tmpf" 2>/dev/null
 	return 0
 }
 
@@ -1260,7 +1527,9 @@ load_wan_zones() {
 # Fallback: the first global, non-link-local, non-ULA address anywhere.
 get_ipv6() {
 	local out line addr
-	[ -n "$V6DEV" ] || get_v6dev
+	# Always re-derive the device: a default-route switch (multi-WAN
+	# failover) must not leave us polling the old device forever.
+	get_v6dev
 	IPV6=""
 	if [ -n "$V6DEV" ]; then
 		out=$($IP_BIN -o -6 addr show dev "$V6DEV" 2>/dev/null)
@@ -1281,6 +1550,10 @@ EOF
 		set -- $line
 		addr=${4%%/*}
 		case "$addr" in fd*|fc*|fe80*|"") continue ;; esac
+		# Fallback may pick a LAN-side address when the WAN device has no
+		# global v6 yet; say so, the alternative is binding silently to
+		# whichever interface happens to answer first.
+		log_rate "v6fallback" 3600 "WARN: no global IPv6 on WAN device '${V6DEV:-?}'; using $addr from device ${2:-?}"
 		IPV6="$addr"
 		return 0
 	done <<EOF
@@ -1317,6 +1590,9 @@ mem_pct() {
 
 check_health() {
 	local pct
+	# Trim first, unconditionally: the critical branch below returns
+	# early, and a stderr flood is usually what created the pressure.
+	trim_err_files
 	pct=$(mem_pct)
 	[ -n "$pct" ] || return 0
 
@@ -1337,15 +1613,6 @@ check_health() {
 	if [ "$pct" -lt "$MEM_WARN" ]; then
 		log_rate "memwarn" 3600 "WARN: free memory ${pct}% (${MEM_AVAIL_KB}kB)"
 	fi
-
-	# A rejected peer (range=) is one socat warning per attempt, and stderr
-	# goes to $ERRDIR: a port scan could otherwise grow that file without
-	# bound.  Trim only the rare oversized one, keep the newest bytes.
-	local f
-	for f in $($FIND_BIN "$ERRDIR" -type f -size +64k 2>/dev/null); do
-		[ -f "$f" ] || continue
-		$TAIL_BIN -c 8192 "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
-	done
 }
 
 pet_watchdog() {
@@ -1378,12 +1645,34 @@ note_exit() { # note_exit <reason>
 	printf '%s %s %s\n' "$(uptime_s)" "$$" "$1" > "$RUNDIR/last-exit" 2>/dev/null
 }
 
+# Stop everything we own: workers (whole subtrees), the WAN accept rules
+# (UCI *and* kernel, via the reload) and the traffic counter table.  The
+# stopped marker goes up first, so a one-shot reconcile queued behind us
+# cannot resurrect any of it once we release the lock / exit.
+teardown() {
+	mkrun
+	: > "$STOPPED_MARK" 2>/dev/null
+	kill_workers
+	if [ -x "$FW4_BIN" ]; then
+		fw_clear_rules
+		fw_reload || log "teardown: firewall reload failed; rules may persist in the kernel until the next successful reload"
+	fi
+	[ -x "$NFT_BIN" ] && $NFT_BIN delete table inet "$NFT_TABLE" >/dev/null 2>&1
+	return 0
+}
+
 on_signal() { # on_signal <NAME>  (installed only in the main loop)
+	trap '' TERM INT QUIT HUP
 	note_exit "signal $1"
 	log "engine: caught SIG$1, stopping"
-	rm -f "$ALIVE_MARK" 2>/dev/null
 	[ -n "${NAP_PID:-}" ] && kill "$NAP_PID" 2>/dev/null
+	teardown
+	rm -f "$ALIVE_MARK" 2>/dev/null
 	exit 0
+}
+
+on_hup() { # SIGHUP: a reload request for most daemons, not a stop
+	log "engine: caught SIGHUP, ignoring (the config is re-read every cycle)"
 }
 
 # Interruptible sleep: a foreground sleep delays the trap until procd SIGKILLs us.
@@ -1407,9 +1696,18 @@ init_once() {
 }
 
 if [ "$1" = "reconcile" ]; then
+	# Hold the reconcile lock across init_once too, so the address/zone
+	# discovery forks there cannot pile up behind a running pass, and a
+	# Stop that lands while we wait is honoured via the stopped marker.
+	mkrun
+	acquire_reconcile_lock || exit 0
+	if [ -f "$STOPPED_MARK" ]; then
+		release_reconcile_lock
+		exit 0
+	fi
 	init_once
 	reconcile
-	sync_firewall
+	release_reconcile_lock
 	heartbeat
 	exit 0
 fi
@@ -1423,27 +1721,22 @@ if [ "$1" = "restart-rule" ]; then
 		|| { log "restart-rule: bad section id '$_sec'"; exit 1; }
 	[ -f "$PAUSEDIR/$_sec" ] && { log "restart-rule $_sec: rule is paused, not restarting"; exit 0; }
 	init_once
-	gen_desired || exit 1
+	acquire_reconcile_lock || exit 1
+	gen_desired || { release_reconcile_lock; exit 1; }
 	flush_warnings
-	scan_workers
-	listener_pids
-	desired_keys
 	_restarted=0
-	while IFS="$TAB" read -r _pid _key _m; do
-		[ "$_m" = "1" ] || continue          # only our own listeners
-		[ -n "$_pid" ] || continue
-		while IFS="$TAB" read -r _sid _kind _port _key2 _cmd; do
-			[ "$_sid" = "$_sec" ] || continue
-			if [ "$_key2" = "$_key" ]; then
-				rm -f "$PIDDIR/$_sid-$_kind-$_port" "$ERRDIR/$_sid-$_kind-$_port.log" 2>/dev/null
-				log "restart-rule $_sec: killed pid $_pid"
-				kill "$_pid" 2>/dev/null
-				_restarted=1
-			fi
-		done < "$DESF"
-	done <<EOF
-$LISTENERS
-EOF
+	while IFS="$TAB" read -r _sid _kind _port _key2 _cmd; do
+		[ "$_sid" = "$_sec" ] || continue
+		rm -f "$PIDDIR/$_sid-$_kind-$_port" "$ERRDIR/$_sid-$_kind-$_port.log" 2>/dev/null
+		# whole marked subtree per key: listener + fork children, so an
+		# established connection does not survive a rule restart
+		kill_key_workers "$_key2"
+		if [ "$KILLED_N" -gt 0 ]; then
+			log "restart-rule $_sec: killed $KILLED_N worker(s) for $_kind $_port"
+			_restarted=1
+		fi
+	done < "$DESF"
+	release_reconcile_lock
 	[ "$_restarted" = "0" ] && log "restart-rule $_sec: nothing to restart"
 	sleep 1
 	reconcile
@@ -1455,8 +1748,10 @@ if [ "$1" = "status" ]; then
 	init_once
 	scan_workers
 	listener_pids
-	gen_desired
-	flush_warnings
+	# Read-only on purpose: status runs outside the reconcile lock, so
+	# generating/publishing here would race the loop's desired/fw set,
+	# and flushing would truncate the warnings it is about to log.  The
+	# last generation's warnings are printed below as they stand.
 	echo "engine loop  : $($PGREP_BIN -f '^(/bin/)?sh /etc/socat-boot.sh$' | tr '\n' ' ')"
 	echo "version       : $(version_line) (built $BUILT)"
 	echo "uptime        : $(uptime_s)s"
@@ -1471,46 +1766,55 @@ if [ "$1" = "status" ]; then
 fi
 
 if [ "$1" = "cleanup" ]; then
-	# stop path: drop our workers, the WAN accept rules and all runtime state.
-	# Leaving the accept rules behind would keep the ports open after the user
-	# pressed Stop (and a later service binding that port would be exposed).
-	kill_workers
-	if [ -x "$FW4_BIN" ]; then
-		fw_clear_rules
-		fw_reload
-	fi
-	[ -x "$NFT_BIN" ] && $NFT_BIN delete table inet "$NFT_TABLE" >/dev/null 2>&1
-	rm -rf "$RUNDIR"
-	rm -f "$HB"
+	# Stop path: drop our workers, the WAN accept rules and all runtime
+	# state.  Leaving the accept rules behind would keep the ports open
+	# after the user pressed Stop (and a later service binding that port
+	# would be exposed).  Run under the reconcile lock and raise the
+	# stopped marker first, so a one-shot reconcile that is queued behind
+	# us (hotplug/reload) cannot resurrect workers or rules afterwards.
+	mkrun
+	acquire_reconcile_lock || log "cleanup: reconcile lock busy; proceeding anyway"
+	teardown
+	for f in "$RUNDIR"/* "$RUNDIR"/.[!.]*; do
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		case "$f" in
+			"$STOPPED_MARK"|"$REC_LOCKDIR") ;;
+			*) rm -rf "$f" 2>/dev/null ;;
+		esac
+	done
+	release_reconcile_lock
+	rm -f "$HB" 2>/dev/null
 	exit 0
 fi
 
 # ------------------------------------------------------------- main loop -----
 
 acquire_loop_lock() {
-	local lockdir="$RUNDIR/engine.lock" lp warned=0
+	local lockdir="$RUNDIR/engine.lock" ident warned=0
 	mkrun
 	while true; do
 		if mkdir "$lockdir" 2>/dev/null; then
-			echo $$ > "$lockdir/pid"
+			printf '%s %s\n' "$$" "$(proc_starttime "$$" 2>/dev/null)" > "$lockdir/pid" 2>/dev/null
 			return 0
 		fi
-		lp=""
-		[ -f "$lockdir/pid" ] && read -r lp < "$lockdir/pid" 2>/dev/null
-		if [ -z "$lp" ]; then
-			# the winner writes the pid right after mkdir; a second loop
-			# starting in that window must not clear a live lock
-			sleep 1
-			[ -f "$lockdir/pid" ] && read -r lp < "$lockdir/pid" 2>/dev/null
-		fi
-		if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null \
-		   && grep -q 'socat-boot.sh' "/proc/$lp/cmdline" 2>/dev/null; then
-			[ "$warned" = 0 ] && { log "another engine loop (pid $lp) is active; idling this one"; warned=1; }
-			sleep 30
+		if lock_stale "$lockdir"; then
+			ident=$(lock_identity "$lockdir")
+			log "clearing stale engine lock"
+			lock_clear_if_same "$lockdir" "$ident"
 			continue
 		fi
-		log "clearing stale engine lock (holder '$lp' gone)"
-		rm -rf "$lockdir"
+		# No pid recorded yet: the winner writes it right after mkdir, so
+		# give it a grace window and only clear a lock whose identity
+		# (inode included) is unchanged across a second look.
+		ident=$(lock_identity "$lockdir" 2>/dev/null)
+		case "$ident" in
+		" "*)
+			sleep 2
+			lock_clear_if_same "$lockdir" "$ident" && continue
+			;;
+		esac
+		[ "$warned" = 0 ] && { log "another engine loop is active; idling this one"; warned=1; }
+		sleep 30
 	done
 }
 
@@ -1526,16 +1830,43 @@ write_version_file
 if [ -f "$ALIVE_MARK" ]; then
 	_prev=""
 	read -r _prev _prev_st < "$ALIVE_MARK" 2>/dev/null
-	if [ -n "$_prev" ] && [ "$_prev" != "$$" ] && ! kill -0 "$_prev" 2>/dev/null; then
+	# Dead, or a recycled pid whose starttime no longer matches the
+	# marker: either way the previous loop did not stop cleanly.
+	_dead=0
+	kill -0 "$_prev" 2>/dev/null || _dead=1
+	if [ -n "$_prev_st" ]; then
+		_prev_cur=$(proc_starttime "$_prev" 2>/dev/null)
+		[ -n "$_prev_cur" ] && [ "$_prev_cur" != "$_prev_st" ] && _dead=1
+	fi
+	if [ -n "$_prev" ] && [ "$_prev" != "$$" ] && [ "$_dead" = "1" ]; then
 		_le="none"
 		[ -f "$RUNDIR/last-exit" ] && _le=$(cat "$RUNDIR/last-exit" 2>/dev/null)
 		log "engine: previous loop (pid $_prev) exited without cleanup; last-exit: ${_le:-none}"
 	fi
 fi
 write_alive_mark || log "engine: could not write the alive marker"
+# A fresh loop supersedes any Stop tombstone: after a respawn the engine
+# owns reconciliation again (and only the loop may clear the marker).
+rm -f "$STOPPED_MARK" 2>/dev/null
+sweep_orphans
+# A deferred packaged-file apply that failed inside postinst leaves this
+# marker: retry it once now, before the first reconcile, instead of
+# staying silently pending until the next upgrade.
+if [ -f "$RUNDIR/apply-pending" ]; then
+	_apply_out=$(/usr/libexec/socat-reforged-apply-deferred 2>&1)
+	if [ $? -eq 0 ]; then
+		rm -f "$RUNDIR/apply-pending" 2>/dev/null
+		[ -n "$_apply_out" ] && log "apply-deferred on start: $_apply_out"
+	else
+		log "apply-deferred on start failed: $_apply_out"
+	fi
+fi
+# Rotate before the first cycle too: a crash-loop that dies before the
+# cycle-end rotation would otherwise grow the tmpfs log without bound.
+log_rotate
 trap 'on_signal TERM' TERM
 trap 'on_signal INT'  INT
-trap 'on_signal HUP'  HUP
+trap 'on_hup'         HUP
 trap 'on_signal QUIT' QUIT
 
 log "engine started (pid $$, $(version_line), interval ${INTERVAL}s, socat=$SOCAT_BIN)"
@@ -1569,7 +1900,8 @@ while true; do
 		log "alive: workers=$WORKER_COUNT listeners=$LIST_COUNT mem=$(mem_pct)% uptime=$(uptime_s)s"
 	fi
 
-	sync_firewall
+	# sync_firewall runs inside reconcile (under the lock, paired with
+	# the generation it belongs to); traffic sync stays here.
 	sync_traffic
 	sample_traffic
 	log_rotate

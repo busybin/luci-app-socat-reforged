@@ -29,7 +29,7 @@ LUCI_TITLE:=LuCI support for Socat (Reforged, custom engine)
 LUCI_DESCRIPTION:=Port forwarding manager backed by a self-healing custom socat \
 	engine: TCP/UDP over IPv4 and IPv6, TLS, unix sockets and multicast, with a \
 	procd service, per-rule live status and a ucode backend.
-LUCI_DEPENDS:=+luci-base +socat +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +uclient-fetch +ca-bundle
+LUCI_DEPENDS:=+luci-base +socat +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +uclient-fetch +ca-bundle +firewall4 +nftables
 LUCI_PKGARCH:=all
 # luci.mk reads these two (a bare PKG_MAINTAINER is silently dropped, and URL
 # then falls back to the LuCI feed).
@@ -89,7 +89,7 @@ define Package/luci-app-socat-reforged/postinst
 		sleep 1
 	done
 	pgrep -f '^(/bin/)?sh /etc/socat-boot.sh$$' >/dev/null 2>&1 || \
-		logger -t socat-reforged 'engine did not come up after the upgrade; start it with /etc/init.d/socat-reforged restart'
+		logger -p err -t socat-reforged 'engine did not come up after the upgrade; start it with /etc/init.d/socat-reforged restart'
 	rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache*
 	/etc/init.d/rpcd reload 2>/dev/null || /etc/init.d/rpcd restart
 	exit 0
@@ -110,6 +110,14 @@ define Package/luci-app-socat-reforged/prerm
 [ "$${1:-remove}" = upgrade ] && exit 0
 [ -x /etc/init.d/socat-reforged ] && /etc/init.d/socat-reforged disable >/dev/null 2>&1
 [ -x /etc/socat-boot.sh ] && /etc/socat-boot.sh cleanup >/dev/null 2>&1
+# cleanup stops the workers but not the loop itself; a loop that survives
+# the package removal would respawn forwards whose files are gone, the
+# same failure the postinst guards against on the way in
+for i in 1 2 3 4 5; do
+	pgrep -f '^(/bin/)?sh /etc/socat-boot.sh( |$$)' >/dev/null 2>&1 || break
+	sleep 1
+done
+for p in $$(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh( |$$)' 2>/dev/null); do kill -9 "$$p" 2>/dev/null; done
 ubus call service delete '{"name":"socat-reforged"}' >/dev/null 2>&1
 exit 0
 endef
@@ -119,6 +127,8 @@ define Package/luci-app-socat-reforged/postrm
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ "$${1:-remove}" = upgrade ] && exit 0
 rm -rf /etc/socat-reforged-backup /var/run/socat-reforged /var/run/socat-reforged-update
+# the heartbeat file lives in /var/run itself, outside the run directory
+rm -f /var/run/socat-reforged.hb
 rm -f /usr/libexec/socat-reforged-version
 # the internal engine section is ours; user forwards in the same file stay
 if [ -f /etc/config/socat ] && command -v uci >/dev/null 2>&1; then

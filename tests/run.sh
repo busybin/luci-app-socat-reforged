@@ -40,8 +40,12 @@ fail=0
 if command -v node >/dev/null 2>&1; then
 	run "0/11  LuCI view smoke test" node "$HERE/host/view-smoke.js"
 else
-	echo "=== 0/11  LuCI view smoke test (skipped: no node) ==="
+	# node is a hard prerequisite now (view + catalogue suites): a run
+	# without it must not report "all green" over suites it never ran
+	echo "=== 0/11  LuCI view smoke test (FAILED: node not found) ==="
+	echo "The host suite needs nodejs; install it and re-run."
 	echo
+	fail=1
 fi
 run "1/11  generator unit tests" sh "$HERE/host/gen-cases.sh"
 run "2/11  zone detection tests"  sh "$HERE/host/zones-cases.sh"
@@ -54,8 +58,9 @@ run "8/11  engine SIGTERM handling" sh "$HERE/host/engine-signal.sh"
 if command -v node >/dev/null 2>&1; then
 	run "9/11  translation catalogues" node "$HERE/host/po-checks.js"
 else
-	echo "=== 9/11  translation catalogues (skipped: no node) ==="
+	echo "=== 9/11  translation catalogues (FAILED: node not found, see 0/11) ==="
 	echo
+	fail=1
 fi
 run "10/11 traffic counters" sh "$HERE/host/traffic.sh"
 if [ "$fail" = 0 ]; then

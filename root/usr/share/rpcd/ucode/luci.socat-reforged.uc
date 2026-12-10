@@ -82,6 +82,16 @@ function shell_rc(cmd) {
  * count never depends on how rpcd was started. */
 const SAFE_PATH = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ';
 
+/* Bound control commands: a wedged init script must not hang the ubus call
+ * (and with it the page) forever.  `timeout` is a BusyBox applet on OpenWrt
+ * and coreutils elsewhere; probe once and fail open when it is absent. */
+let timeout_prefix = null;
+function cmd_timeout(cmd, secs) {
+	if (timeout_prefix == null)
+		timeout_prefix = (shell(SAFE_PATH + 'command -v timeout 2>/dev/null') != '') ? 'timeout ' : '';
+	return (timeout_prefix != '') ? timeout_prefix + secs + 's ' + cmd : cmd;
+}
+
 function shellquote(s) {
 	return "'" + replace(s ?? '', "'", "'\\''") + "'";
 }
@@ -102,7 +112,7 @@ function read_counters() {
 	const out = {};
 	if (readfile(TRAFOK_FILE) == null)
 		return out;
-	const raw = shell('nft -j list table inet socat_reforged 2>/dev/null');
+	const raw = shell(SAFE_PATH + 'nft -j list table inet socat_reforged 2>/dev/null');
 	if (!raw)
 		return out;
 	let doc;
@@ -580,15 +590,15 @@ function engine_alive() {
 	if (at < 0)
 		return false;
 	const rest = split(substr(stat, at + 2), ' ');
-	/* ucode's index()/substr() offsets differ from awk: match the recorded
-	 * starttime by value instead of assuming a fixed field number. */
-	const want = to_int(f[1]);
-	if (want <= 0)
+	/* starttime is field 22 of /proc/<pid>/stat; after the comm in
+	 * parentheses that is index 19 of the remainder (the kernel uses
+	 * single spaces).  Comparing only that field - not "any field
+	 * equals the number" - keeps an unrelated counter that happens to
+	 * equal the recorded starttime from passing a recycled pid off as
+	 * our loop. */
+	if (length(rest) <= 19)
 		return false;
-	for (let v in rest)
-		if (to_int(v ?? '') == want)
-			return true;
-	return false;
+	return trim(rest[19]) == trim(f[1]);
 }
 
 function sid_ok(s) {
@@ -687,8 +697,15 @@ function listen_ports(v) {
 	return out;
 }
 
+/* Set by read_rules() when the UCI config exists but cannot be parsed.
+ * Without it a corrupt config and an empty one are indistinguishable:
+ * status answered ok with zero rules and every forward "down" with no
+ * reason anywhere. */
+let rules_load_failed = false;
+
 function read_rules() {
 	const rules = [];
+	rules_load_failed = false;
 
 	if (!fs.access('/etc/config/' + UCI_CFG)) {
 		return rules;
@@ -697,6 +714,7 @@ function read_rules() {
 	try {
 		uci.load(UCI_CFG);
 	} catch (e) {
+		rules_load_failed = true;
 		return rules;
 	}
 
@@ -800,15 +818,26 @@ function rule_error_from_logs(sid) {
 	try { names = fs.lsdir(ERRDIR); } catch (e) { return ''; }
 	if (names == null)
 		return '';
+	/* The newest stderr file carries the failure that parked the rule;
+	 * lsdir order is unspecified, so a first-match return could surface
+	 * an ancient bind error instead.  The tail is capped: a flooding
+	 * listener can grow the file faster than the engine trims it. */
+	let best = '', best_mtime = -1;
 	for (let i = 0; i < length(names); i++) {
 		const n = names[i];
 		if (!rule_file_match(n, sid, '.log'))
 			continue;
+		const st = fs.stat(`${ERRDIR}/${n}`);
+		const mt = (st != null && st.mtime != null) ? st.mtime : 0;
+		if (mt < best_mtime)
+			continue;
 		const t = trim(readfile(`${ERRDIR}/${n}`) ?? '');
-		if (t != '')
-			return t;
+		if (t == '')
+			continue;
+		best_mtime = mt;
+		best = (length(t) > 2000) ? substr(t, length(t) - 2000) : t;
 	}
-	return '';
+	return best;
 }
 
 /* Per-listener "<starts> <epoch> <fails>" written by the engine.  Exposed as
@@ -950,7 +979,9 @@ function read_redirects() {
 	try {
 		uci.load('firewall');
 	} catch (e) {
-		return out;
+		/* keep the last good answer rather than reporting "no
+		 * conflicts" while the firewall config is unparsable */
+		return (_fwcache != null) ? _fwcache : out;
 	}
 	uci.foreach('firewall', 'redirect', function(s) {
 		const sid = s['.name'];
@@ -1320,7 +1351,10 @@ function pkg_ext() {
 function asset_named(assets, prefix, ext) {
 	for (let i = 0; i < length(assets); i++) {
 		const n = assets[i].name ?? '';
-		if (index(n, prefix) == 0 && index(n, ext) >= 0)
+		/* suffix, not contains: "…apk.sig" carries the extension in the
+		 * middle and is a signature file, not the package */
+		if (index(n, prefix) == 0 && length(n) >= length(ext) &&
+		    substr(n, length(n) - length(ext)) == ext)
 			return assets[i];
 	}
 	return null;
@@ -1392,11 +1426,19 @@ function do_update_status() {
 function take_update_lock() {
 	if (shell_rc(SAFE_PATH + 'mkdir ' + shellquote(UPDATE_LOCK) + ' 2>/dev/null') == 0)
 		return true;
-	/* A lock without a numeric pid is fresh (the helper has not written it
-	 * yet) and must be treated as busy.  Only a recorded, dead pid is stale. */
+	/* A lock without a numeric pid is ordinarily fresh (the helper has
+	 * not written it yet) and must be treated as busy.  But a caller that
+	 * died between mkdir and spawn would then block updates forever, so
+	 * a pid-less lock older than two minutes (its directory mtime) is
+	 * stale too.  Only a recorded, dead pid is stale immediately. */
 	const raw = trim(readfile(UPDATE_LOCK + '/pid') ?? '');
-	if (match(raw, /^[0-9]+$/) == null)
-		return false;
+	if (match(raw, /^[0-9]+$/) == null) {
+		const lst = fs.stat(UPDATE_LOCK);
+		if (lst == null || lst.mtime == null || (time() - lst.mtime) < 120)
+			return false;
+		shell_rc(SAFE_PATH + 'rm -rf ' + shellquote(UPDATE_LOCK));
+		return shell_rc(SAFE_PATH + 'mkdir ' + shellquote(UPDATE_LOCK) + ' 2>/dev/null') == 0;
+	}
 	const holder = to_int(raw);
 	if (holder <= 0 || fs.stat('/proc/' + holder) != null)
 		return false;
@@ -1495,7 +1537,7 @@ function do_status() {
 	for (let i = 0; i < length(rules); i++) {
 		const r = rules[i];
 		const sock_up = (r.proto == 'udp') ? (lv.udp[r.listen] != null) : (lv.tcp[r.listen] != null);
-		const conns = (r.proto == 'tcp') ? (lv.conns[r.listen] ?? 0) : 0;
+		const conns = (r.proto == 'tcp' || r.proto == 'ssl') ? (lv.conns[r.listen] ?? 0) : 0;
 		const st = er ? er[r.sid] : null;
 		const puntil = pauses[r.sid];
 		const sched_on = (r.sched_start == '' && r.sched_end == '' && r.sched_days == '')
@@ -1570,6 +1612,10 @@ function do_status() {
 		counts: { total: length(out), enabled, listening, down, paused, scheduled, stopped, errors },
 		connections,
 		fw_conflicts: find_fw_conflicts(rules),
+		/* the config file exists but UCI could not parse it: rules above
+		 * is empty because reading failed, not because nothing is
+		 * configured - the page must say so instead of "all down" */
+		config_error: rules_load_failed,
 		config_missing,
 		/* whether this build carries the self-update helper: the view hides
 		 * the update controls when it does not */
@@ -1620,6 +1666,13 @@ function do_test(args) {
 	if (!host_ok(host))
 		return { ok: false, detail: 'destination contains invalid characters' };
 
+	/* host_ok() permits ':' (IPv6 literals), but the generator refuses an
+	 * IPv6 literal on a v4 dial - it would bind and then fail on every
+	 * connection.  Mirror that here, or the Test button blesses a rule
+	 * the engine will never forward. */
+	if (index(host, ':') >= 0 && (dproto == 'tcp4' || dproto == 'udp4'))
+		return { ok: false, detail: 'an IPv6 target needs dest_proto tcp6/udp6/ssl' };
+
 	/* connect-timeout bounds the dial itself; -T only bounds the transfer.
 	 * Without it a black-holed target hangs the ubus call (and the UI). */
 	let ro = '';
@@ -1633,6 +1686,10 @@ function do_test(args) {
 		 * whitelist the generator uses must apply here too */
 		if (!host_ok(pserver))
 			return { ok: false, detail: 'proxy server contains invalid characters' };
+		/* the proxy address is built by colon-counting ("SOCKS4A:<proxy>:<host>:<port>"),
+		 * so an IPv6 proxy literal breaks it - the generator refuses it too */
+		if (index(pserver, ':') >= 0)
+			return { ok: false, detail: 'proxy server cannot be an IPv6 address' };
 		if (pport <= 0)
 			pport = 1080;
 		if (pport > 65535)
@@ -1689,11 +1746,17 @@ function do_peers(args) {
 	if (rule.proto != 'ssl' && (rule.family == '' || rule.family == '6'))
 		push(fams, '6');
 
+	/* Read each connection table once: re-reading /proc/net/tcp* inside
+	 * the port x family loop cost up to ports*families full table scans
+	 * per call on a busy box. */
+	const tabs = {};
+	for (let f = 0; f < length(fams); f++)
+		tabs[fams[f]] = net_conns((fams[f] == '6') ? '/proc/net/tcp6' : '/proc/net/tcp', fams[f]);
+
 	const peers = [];
 	for (let p = 0; p < length(ports); p++) {
 		for (let f = 0; f < length(fams); f++) {
-			const tab = (fams[f] == '6') ? '/proc/net/tcp6' : '/proc/net/tcp';
-			const conns = net_conns(tab, fams[f]);
+			const conns = tabs[fams[f]];
 			for (let c = 0; c < length(conns); c++) {
 				if (conns[c].lport != ports[p])
 					continue;
@@ -1887,6 +1950,10 @@ function migrate_from_legacy(rules) {
 	try {
 		uci.load(UCI_CFG);
 	} catch (e) {
+		/* an unparsable config is not "nothing to migrate": say so in
+		 * the skipped list instead of looking like a clean scan */
+		rules_load_failed = true;
+		push(skipped, { source: 'legacy', sid: '', reason: 'config could not be parsed' });
 		return { out, skipped };
 	}
 
@@ -2000,7 +2067,10 @@ function parse_legacy_pair(lt, dt, sid) {
 
 	const dup = uc(dt);
 	if (index(dup, 'UNIX-CONNECT:') == 0) {
-		const path = substr(dt, length('UNIX-CONNECT:') + 1);
+		/* no +1: the character after the colon is the path's leading
+		 * '/', and skipping it made every migrated unix target a
+		 * relative path that path_ok() then rejected */
+		const path = substr(dt, length('UNIX-CONNECT:'));
 		const comma = index(path, ',');
 		const p = (comma > 0) ? substr(path, 0, comma) : path;
 		if (!path_ok(p))
@@ -2061,7 +2131,7 @@ function do_pause(args) {	const sid = args?.sid ?? '';
 	if (writefile(`${PAUSEDIR}/${sid}`, `${until}\n`) == null)
 		return { ok: false, detail: 'could not write the pause marker' };
 	if (engine_alive())
-		shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
+		shell_rc(SAFE_PATH + cmd_timeout(shellquote(ENGINE) + ' reconcile', 60) + ' >/dev/null 2>&1');
 	return { ok: true, sid, until, minutes };
 }
 
@@ -2086,7 +2156,7 @@ function do_resume(args) {
 				fs.unlink(`${STARTSDIR}/${names[i]}`);
 	fs.unlink(`${AUTOSTOPDIR}/${sid}`);
 	if (engine_alive())
-		shell_rc(SAFE_PATH + shellquote(ENGINE) + ' reconcile >/dev/null 2>&1');
+		shell_rc(SAFE_PATH + cmd_timeout(shellquote(ENGINE) + ' reconcile', 60) + ' >/dev/null 2>&1');
 	return { ok: true, sid };
 }
 
@@ -2105,7 +2175,7 @@ function do_action(what, arg) {
 	default:             return { ok: false, detail: 'unknown action' };
 	}
 
-	const rc = shell_rc(SAFE_PATH + cmd + ' >/dev/null 2>&1');
+	const rc = shell_rc(SAFE_PATH + cmd_timeout(cmd, 60) + ' >/dev/null 2>&1');
 	return { ok: (rc == 0), detail: (rc == 0 ? '' : `exit ${rc}`) };
 }
 

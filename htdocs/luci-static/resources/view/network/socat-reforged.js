@@ -47,6 +47,16 @@ var PORT_CAP = 256;   /* must match LPORT_CAP in socat-reforged-gen.awk */
 var UPDATE_POLL_MS = 1200;
 /* ...and how long an automatic check stays fresh (the router caches 6h too) */
 var UPDATE_RECHECK_MS = 6 * 3600 * 1000;
+
+/* The global navigation guards (beforeunload + unsaved-changes tracking)
+ * are registered once for the whole browser session and always consult
+ * the most recently rendered view instance.  Keying the registration on
+ * the view instance instead stacked a fresh listener set on every
+ * render, each closing over its own stale `dirty` flag - so a visit to
+ * any other LuCI page could be intercepted by this page's leftover
+ * guard. */
+var navCurrent = null;
+var navListenersOn = false;
 /* a failed check (offline, GitHub down) must not silence the notice for six
  * hours: retry it on a short backoff instead */
 var UPDATE_RETRY_MS = 5 * 60 * 1000;
@@ -124,16 +134,33 @@ tr.socat-conflict>td:first-child{box-shadow:inset 3px 0 0 var(--warn-color-mediu
  * `cbi-<cfg>-<sid>-<opt>` directly, but that is a <div> with no `.value`, so
  * it always fell back to UCI — i.e. "Test" tested the *saved* target, not what
  * you just typed into the dialog. */
+/* Find an element by attribute value without interpolating the value into
+ * a CSS selector: a section id is data, and ids such as "@rule[0]" (or one
+ * containing a quote) can make the selector throw a SyntaxError that
+ * freezes the whole status render.  A constant selector plus a string
+ * comparison cannot throw. */
+function findByAttr(attr, val, root) {
+	var els = (root || document).querySelectorAll('[' + attr + ']');
+	for (var i = 0; i < els.length; i++)
+		if (els[i].getAttribute(attr) === val)
+			return els[i];
+	return null;
+}
+
 function fieldVal(sid, opt) {
 	var cfg = 'socat';
-	var scope = document.querySelector('[data-field="cbid.' + cfg + '.' + sid + '.' + opt + '"]');
+	var scope = findByAttr('data-field', 'cbid.' + cfg + '.' + sid + '.' + opt);
 	var el = scope ? scope.querySelector('input, select, textarea') : null;
 	if (!el) {
 		var box = document.getElementById('cbi-' + cfg + '-' + sid + '-' + opt);
 		if (box && box.querySelector)
 			el = box.querySelector('input, select, textarea');
 	}
-	if (el && el.value !== undefined && el.value !== null && el.value !== '')
+	/* A shown-but-empty field is an answer too: the user cleared the
+	 * target on purpose, and falling back to the saved UCI value here
+	 * made "Test" probe the old target instead of reporting the empty
+	 * one.  Only a missing element falls back. */
+	if (el && el.value !== undefined && el.value !== null)
 		return el.value;
 	var v = uci.get(cfg, sid, opt);
 	return (v == null) ? '' : v;
@@ -278,6 +305,8 @@ function trDetail(s) {
 	switch (s) {
 	case 'destination IP and port are required':
 	case 'destination contains invalid characters':
+	case 'an IPv6 target needs dest_proto tcp6/udp6/ssl':
+	case 'proxy server cannot be an IPv6 address':
 	case 'a proxy is only supported with a TCP/IPv4 target':
 	case 'a unix target needs an absolute dst_unix_path':
 	case 'a multicast target needs mcast_dst_group and mcast_dst_port':
@@ -424,7 +453,7 @@ function schedTimeOk(v) {
  * both times, or one time without the other), so the form must reject it
  * instead of saving a rule that silently disappears. */
 function schedFieldVal(sid, opt) {
-	var el = document.querySelector('[name="cbid.socat.' + sid + '.' + opt + '"]');
+	var el = findByAttr('name', 'cbid.socat.' + sid + '.' + opt);
 	if (el && el.value != null)
 		return String(el.value).trim();
 	var v = uci.get('socat', sid, opt);
@@ -498,6 +527,44 @@ function formSocketPathOk(sid, b) {
 	return (importPathOk(v) && /^\/(var\/run|run|tmp)\/.+/.test(String(v)))
 		? true : _('unix_path must be under /var/run, /run or /tmp');
 }
+/* destination must match the chosen dial family: the generator refuses
+ * an IPv6 literal on a v4 dial (and a dotted quad on a v6 dial), so the
+ * form rejects it at save time instead of storing a rule that can
+ * never forward.  Hostnames are family-neutral and pass either way;
+ * half-typed values are the datatype check's problem, not this one's. */
+function formDestIpOk(sid, b) {
+	var v = (arguments.length > 1) ? b : sid;
+	if (v == null || v === '' || !this || !this.option)
+		return true;
+	var dp = schedFieldVal(sid, 'dest_proto');
+	var s = String(v);
+	if ((dp === 'tcp4' || dp === 'udp4') && s.indexOf(':') >= 0)
+		return _('an IPv6 target needs dest_proto tcp6/udp6/ssl');
+	if ((dp === 'tcp6' || dp === 'udp6') && IPV4_RE.test(s))
+		return _('an IPv4 target needs dest_proto tcp4/udp4');
+	return true;
+}
+function formMgroupOk(sid, b) {
+	var v = (arguments.length > 1) ? b : sid;
+	if (v == null || v === '')
+		return true;
+	return mcastGroupOk(v) ? true : _('multicast group must be in 224.0.0.0-239.255.255.255');
+}
+/* TLS needs the certificate AND the key: socat refuses to start with
+ * only one of them, so the dialog must not save half a pair. */
+function formSslFieldOk(sid, b) {
+	var r = formSslPathOk.apply(this, arguments);
+	if (r !== true)
+		return r;
+	if (!this || !this.option)
+		return true;
+	var v = (arguments.length > 1) ? b : sid;
+	var other = (this.option === 'ssl_cert') ? 'ssl_key' : 'ssl_cert';
+	var mine = (v == null) ? '' : String(v);
+	if ((mine !== '') !== (schedFieldVal(sid, other) !== ''))
+		return _('ssl_cert and ssl_key must be set together');
+	return true;
+}
 function importCheck(rule) {
 	if (!rule || typeof rule !== 'object')
 		return _('not an object');
@@ -544,6 +611,13 @@ function importCheck(rule) {
 		if ((!disabled || hasVal(rule.dest_ip)) &&
 		    (rule.dest_ip == null || !HOST_RE.test(String(rule.dest_ip))))
 			return _('bad dest_ip');
+		/* the same family mirror the generator enforces */
+		if (hasVal(rule.dest_ip) && String(rule.dest_ip).indexOf(':') >= 0 &&
+		    (rule.dest_proto === 'tcp4' || rule.dest_proto === 'udp4'))
+			return _('an IPv6 target needs dest_proto tcp6/udp6/ssl');
+		if (hasVal(rule.dest_ip) && IPV4_RE.test(String(rule.dest_ip)) &&
+		    (rule.dest_proto === 'tcp6' || rule.dest_proto === 'udp6'))
+			return _('an IPv4 target needs dest_proto tcp4/udp4');
 	}
 	if (rule.dest_proto === 'mcast' && (!disabled || hasVal(rule.mcast_dst_port)) &&
 	    !importSinglePortOk(rule.mcast_dst_port))
@@ -870,7 +944,7 @@ return view.extend({
 
 		(uci.sections('socat', 'config') || []).forEach(function(s) {
 			var sid = s['.name'];
-			var tr = self._mapNode ? self._mapNode.querySelector('tr[data-sid="' + sid + '"]') : null;
+			var tr = self._mapNode ? findByAttr('data-sid', sid, self._mapNode) : null;
 			if (tr)
 				tr.classList.toggle('socat-conflict', !!bad[sid]);
 		});
@@ -905,7 +979,7 @@ return view.extend({
 
 		(uci.sections('socat', 'config') || []).forEach(function(s) {
 			var sid = s['.name'];
-			var tr = self._mapNode ? self._mapNode.querySelector('tr[data-sid="' + sid + '"]') : null;
+			var tr = self._mapNode ? findByAttr('data-sid', sid, self._mapNode) : null;
 			if (!tr)
 				return;
 			tr.classList.toggle('socat-fwconflict', !!bad[sid]);
@@ -1033,7 +1107,7 @@ return view.extend({
 				if (!self.sameVal(uci.get('socat', sid, f), rec[f]))
 					dirty = true;
 			});
-			var tr = self._mapNode ? self._mapNode.querySelector('tr[data-sid="' + sid + '"]') : null;
+			var tr = self._mapNode ? findByAttr('data-sid', sid, self._mapNode) : null;
 			var cb = tr ? tr.querySelector('input[type="checkbox"]') : null;
 			if (cb && !self.sameVal(cb.checked ? '1' : '0', (rec.enable == null ? '1' : rec.enable)))
 				dirty = true;
@@ -1093,6 +1167,12 @@ return view.extend({
 	/* ---- engine actions ---- */
 	doAction: function(fn, msg, wait) {
 		var self = this;
+		/* one engine action at a time: a double-clicked Start must
+		 * not stack a second doAction (and its modal/refresh) on
+		 * the first */
+		if (self._actionBusy)
+			return Promise.resolve();
+		self._actionBusy = true;
 		ui.showModal(_('Socat engine'), [ E('p', { 'class': 'spinning' }, msg) ]);
 		return fn().then(function(res) {
 			if (res && res.ok === false)
@@ -1102,8 +1182,10 @@ return view.extend({
 			ui.hideModal();
 			return self.refreshStatus();
 		}).then(function() {
+			self._actionBusy = false;
 			self.recount();
 		}).catch(function(e) {
+			self._actionBusy = false;
 			ui.hideModal();
 			ui.addNotification(null, E('p', {}, _('Action failed: %s').format(e)));
 		});
@@ -1200,10 +1282,17 @@ return view.extend({
 		var es = st.engine || {};
 		var c = st.counts || {};
 		var kids = [];
+		/* Result rows live in a container that is part of the modal from
+		 * the start: the port-owner check resolves asynchronously, and
+		 * pushing its row into the kids array after showModal() had
+		 * already consumed it made the row silently vanish while the
+		 * pass/fail counters still counted it. */
+		var early = E('div', {});
+		kids.push(early);
 		var okN = 0, badN = 0;
 		var add = function(ok, text) {
 			if (ok) okN++; else badN++;
-			kids.push(E('div', { 'class': 'socat-note ' + (ok ? 'ok' : 'fail') },
+			early.appendChild(E('div', { 'class': 'socat-note ' + (ok ? 'ok' : 'fail') },
 				(ok ? '✓ ' : '✗ ') + text));
 		};
 
@@ -1409,7 +1498,9 @@ return view.extend({
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': function() { dismissR(); } }, [ _('Cancel') ]),
 					' ',
-					E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
+					E('button', { 'class': 'btn cbi-button-positive', 'click': function(ev) {
+						if (ev && ev.currentTarget)
+							ev.currentTarget.disabled = true;
 						dismissR();
 						modalNote(btn, _('Resuming…'), 'busy');
 						callRuleResume(sid).then(function(res) {
@@ -1438,9 +1529,11 @@ return view.extend({
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': function() { dismissP(); } }, [ _('Cancel') ]),
 				' ',
-				E('button', { 'class': 'btn cbi-button-negative', 'click': function() {
+				E('button', { 'class': 'btn cbi-button-negative', 'click': function(ev) {
 					var m = parseInt(input.value, 10) || 0;
 					if (m < 1 || m > 10080) { input.focus(); return; }
+					if (ev && ev.currentTarget)
+						ev.currentTarget.disabled = true;
 					dismissP();
 					modalNote(btn, _('Pausing…'), 'busy');
 					callRulePause(sid, m).then(function(res) {
@@ -1625,7 +1718,17 @@ return view.extend({
 			var file = input.files && input.files[0];
 			if (!file)
 				return;
+			/* Bound the work a picked file can make the page do: an
+			 * oversized or rule-stuffed export must not freeze the
+			 * tab while it is parsed into UCI. */
+			if (file.size > 262144) {
+				ui.addNotification(null, E('p', {}, _('Import failed: the file is larger than 256 KiB.')));
+				return;
+			}
 			var fr = new FileReader();
+			fr.onerror = function() {
+				ui.addNotification(null, E('p', {}, _('Import failed: could not read the file.')));
+			};
 			fr.onload = function() {
 				var obj;
 				try {
@@ -1637,6 +1740,10 @@ return view.extend({
 				var rules = Array.isArray(obj) ? obj : (obj && Array.isArray(obj.rules) ? obj.rules : null);
 				if (!rules) {
 					ui.addNotification(null, E('p', {}, _('Import failed: no rules found in the file.')));
+					return;
+				}
+				if (rules.length > 500) {
+					ui.addNotification(null, E('p', {}, _('Import failed: more than 500 rules in one file.')));
 					return;
 				}
 				if (obj && obj.settings && typeof obj.settings === 'object') {
@@ -1755,6 +1862,12 @@ return view.extend({
 		return callUpdCheck(force ? 1 : 0).then(function(res) {
 			self._upd = res || {};
 			self._updBusy = false;
+			/* the backend reports a failed check as a resolved
+			 * ok:false, not a rejection: rewind the six-hour clock
+			 * here too, or one hiccup suppresses the automatic
+			 * check for the whole window */
+			if (res && res.ok === false)
+				self._updChecked = Date.now() - UPDATE_RECHECK_MS + UPDATE_RETRY_MS;
 			if (btn)
 				btn.disabled = false;
 			if (!silent || self._upd.update_available)
@@ -1778,6 +1891,7 @@ return view.extend({
 		ui.showModal(_('Install the update?'), [
 			E('p', {}, _('Download %s from GitHub and install it with the system package manager.').format(r.latest_tag || '?')),
 			E('p', { 'class': 'socat-hint' }, _('The socat engine is restarted by the package while it installs, so active forwards drop for a few seconds.')),
+			E('p', { 'class': 'socat-hint' }, _('Installing needs an administrator (root) session; the button is visible to every account that can open this page.')),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
 				' ',
@@ -1788,6 +1902,11 @@ return view.extend({
 
 	startUpdate: function() {
 		var self = this;
+		/* one install at a time from this page, however often the
+		 * button is clicked (the backend lock is the second line) */
+		if (self._updInstalling)
+			return Promise.resolve();
+		self._updInstalling = true;
 		ui.showModal(_('Updating'), [
 			E('p', { 'class': 'spinning' }, _('Downloading and installing the new version…')),
 			E('pre', { 'id': 'socat-upd-log', 'class': 'socat-upd-log' }, '')
@@ -1800,6 +1919,12 @@ return view.extend({
 				return null;
 			return self.pollUpdate();
 		}).then(function(st) {
+			self._updInstalling = false;
+			/* the user left the page mid-install: the poll gave up
+			 * quietly, and this page's modals must not pop up over
+			 * whatever page is showing now */
+			if (st && st.aborted)
+				return;
 			if (st === null) {
 				ui.hideModal();
 				self._upd = { ok: true, current: (self._upd || {}).current, update_available: false };
@@ -1817,9 +1942,18 @@ return view.extend({
 				])
 			]);
 		}).catch(function(e) {
+			self._updInstalling = false;
+			if (navCurrent !== self)
+				return;
 			var el = document.getElementById('socat-upd-log');
+			var msg = String(e && e.message ? e.message : e);
+			/* update_install is a root-only method: every other
+			 * account can open this page and press the button, and
+			 * the only answer is an opaque RPC permission error */
+			if (/permission|access denied|403|unauthorized/i.test(msg))
+				msg = _('Update requires an administrator (root) session.');
 			ui.showModal(_('Update failed'), [
-				E('p', { 'class': 'socat-note fail' }, String(e && e.message ? e.message : e)),
+				E('p', { 'class': 'socat-note fail' }, msg),
 				E('pre', { 'class': 'socat-upd-log' }, el ? el.textContent : ''),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
@@ -1832,6 +1966,7 @@ return view.extend({
 	 * restarts rpcd, which would kill the ubus call that started it), so the
 	 * only way to know how it went is to poll the state file it writes. */
 	pollUpdate: function() {
+		var self = this;
 		var tries = 0, dead = 0;
 
 		function showLog(st) {
@@ -1842,6 +1977,11 @@ return view.extend({
 
 		return new Promise(function(resolve, reject) {
 			function tick() {
+				/* navigated away: stop polling (and stop owning the
+				 * promise chain's UI) instead of ticking forever
+				 * against a page that no longer exists */
+				if (navCurrent !== self)
+					return resolve({ aborted: true });
 				tries++;
 				callUpdStatus().then(function(st) {
 					st = st || {};
@@ -2237,6 +2377,7 @@ return view.extend({
 		o.depends('dest_proto', 'ssl');
 		o.placeholder = _('192.168.1.x or an IPv6 address with tcp6/udp6');
 		o.datatype = 'or(host, ip6addr)';
+		o.validate = formDestIpOk;
 		o.rmempty = false;
 		o.modalonly = true;
 
@@ -2269,9 +2410,15 @@ return view.extend({
 		o = s.option(form.ListValue, 'proxy', _('Reach target via proxy'));
 		o.value('', _('None'));
 		o.value('socks4a', 'SOCKS4a');
+		o.value('socks4', 'SOCKS4');
 		o.value('http', 'HTTP CONNECT');
+		o.value('proxy', 'HTTP proxy');
 		o.default = '';
 		o.modalonly = true;
+		/* the dial is built by colon-counting, so a proxy only works
+		 * with a plain TCP/IPv4 dial; offering it on UDP made the
+		 * saved rule fail in the generator with no hint here */
+		o.depends('dest_proto', 'tcp4');
 		o.description = _('Dial the target through a proxy. Only TCP/IPv4 destinations are supported.');
 
 		o = s.option(form.Value, 'proxy_server', _('Proxy server'));
@@ -2280,12 +2427,15 @@ return view.extend({
 		/* the generator takes a host name here as well as an IPv4 address */
 		o.datatype = 'or(hostname, ip4addr)';
 		o.depends('proxy', 'socks4a');
+		o.depends('proxy', 'socks4');
 		o.depends('proxy', 'http');
+		o.depends('proxy', 'proxy');
 		o.modalonly = true;
 
 		o = s.option(form.Value, 'mcast_dst_group', _('Relay to multicast group'));
 		o.placeholder = '239.20.20.20';
 		o.datatype = 'ip4addr';
+		o.validate = formMgroupOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('dest_proto', 'mcast');
@@ -2415,7 +2565,7 @@ return view.extend({
 		o = s.option(form.Value, 'ssl_cert', _('TLS certificate'));
 		o.placeholder = '/etc/ssl/certs/server.pem';
 		o.datatype = 'filepath';
-		o.validate = formSslPathOk;
+		o.validate = formSslFieldOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'ssl');
@@ -2424,7 +2574,7 @@ return view.extend({
 		o = s.option(form.Value, 'ssl_key', _('TLS private key'));
 		o.placeholder = '/etc/ssl/private/server.key';
 		o.datatype = 'filepath';
-		o.validate = formSslPathOk;
+		o.validate = formSslFieldOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'ssl');
@@ -2447,6 +2597,7 @@ return view.extend({
 		o = s.option(form.Value, 'mcast_group', _('Join multicast group'));
 		o.placeholder = '239.10.10.10';
 		o.datatype = 'ip4addr';
+		o.validate = formMgroupOk;
 		o.rmempty = false;
 		o.modalonly = true;
 		o.depends('proto', 'udp');
@@ -2473,7 +2624,9 @@ return view.extend({
 		o.placeholder = '1080';
 		o.default = '1080';
 		o.depends('proxy', 'socks4a');
+		o.depends('proxy', 'socks4');
 		o.depends('proxy', 'http');
+		o.depends('proxy', 'proxy');
 		o.modalonly = true;
 
 		/* inline enable toggle (table; applies on Save & Apply) */
@@ -2504,14 +2657,18 @@ return view.extend({
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
 					' ',
-					E('button', { 'class': 'btn cbi-button-negative', 'click': L.bind(function() {
+					E('button', { 'class': 'btn cbi-button-negative', 'click': L.bind(function(ev) {
+						if (ev && ev.currentTarget)
+							ev.currentTarget.disabled = true;
 						ui.hideModal();
 						var cfg = section.uciconfig ?? section.map.config;
 						section.map.data.remove(cfg, section_id);
 						self.checkDirty();
 						return section.map.save(null, true).then(function() {
 							return self.refreshStatus();
-						}).then(function() { self.recount(); });
+						}).then(function() { self.recount(); }).catch(function(e) {
+							ui.addNotification(null, E('p', {}, _('Could not delete the forward: %s').format(e)));
+						});
 					}, this) }, [ _('Delete') ])
 				])
 			]);
@@ -2556,27 +2713,28 @@ return view.extend({
 			}, this));
 		}, this), 5);
 
-		if (!self._navHooked) {
-			self._navHooked = true;
+		navCurrent = self;
+		if (!navListenersOn) {
+			navListenersOn = true;
 			window.addEventListener('beforeunload', function(ev) {
-				if (self.dirty) { ev.preventDefault(); ev.returnValue = ''; return ''; }
+				if (navCurrent && navCurrent.dirty) { ev.preventDefault(); ev.returnValue = ''; return ''; }
 			});
 			['change', 'input'].forEach(function(evt) {
 				document.addEventListener(evt, function(ev) {
-					if (ev.target && ev.target.closest && ev.target.closest('#cbi-socat'))
-						self.checkDirty();
+					if (navCurrent && ev.target && ev.target.closest && ev.target.closest('#cbi-socat'))
+						navCurrent.checkDirty();
 				}, true);
 			});
 			document.addEventListener('click', function(ev) {
-				if (!ev.target || !ev.target.closest)
+				if (!navCurrent || !ev.target || !ev.target.closest)
 					return;
 				if (ev.target.closest('.cbi-button-apply'))
-					window.setTimeout(function() { self.buildSnapshot(); self.checkDirty(); }, 1500);
+					window.setTimeout(function() { if (navCurrent) { navCurrent.buildSnapshot(); navCurrent.checkDirty(); } }, 1500);
 				else if (ev.target.closest('.cbi-button-save, .cbi-button-reset'))
-					window.setTimeout(function() { self.checkDirty(); }, 1500);
+					window.setTimeout(function() { if (navCurrent) navCurrent.checkDirty(); }, 1500);
 			}, true);
 			document.addEventListener('click', function(ev) {
-				if (!self.dirty || !ev.target || !ev.target.closest)
+				if (!navCurrent || !navCurrent.dirty || !ev.target || !ev.target.closest)
 					return;
 				var a = ev.target.closest('a[href]');
 				if (!a)
@@ -2588,7 +2746,7 @@ return view.extend({
 					return;
 				ev.preventDefault();
 				ev.stopPropagation();
-				self.promptNav(a.href);
+				navCurrent.promptNav(a.href);
 			}, true);
 		}
 

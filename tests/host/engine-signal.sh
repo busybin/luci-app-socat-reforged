@@ -28,9 +28,12 @@ has 'gen_desired uses a unique temp directory' 'MKTEMP_BIN -d "$RUNDIR/gen.tmp.X
 has 'publish_state uses a unique temp file' 'MKTEMP_BIN "$RUNDIR/state.XXXXXX"' "$(cat "$ENGINE")"
 has 'the hotplug guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/etc/hotplug.d/iface/99-socat-reforged")"
 has 'the reload guard checks the marker start time' 'proc_starttime' "$(cat "$REPO/root/usr/libexec/socat-reforged-reload")"
-has 'LuCI reload goes through the guarded script' 'cmd = shellquote(RELOAD)' "$(cat "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
-has 'Pause checks the live engine before reconciling' 'if (engine_alive())' "$(cat "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
-has 'rule_restart checks the live engine' 'engine_alive()' "$(sed -n '/rule_restart/,+2p' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
+has 'LuCI reload goes through the guarded script' 'cmd = shellquote(RELOAD)' "$(sed -n '/^function do_action/,/^}/p' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
+has 'Pause checks the live engine before reconciling' 'if (engine_alive())' "$(sed -n '/^function do_pause/,/^}/p' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
+# scoped to do_action's body: a whole-file grep (or a sed range anchored on
+# the first 'rule_restart' mention, which is a comment) stays green even
+# when the guard itself is deleted from the function that needs it
+has 'rule_restart checks the live engine' 'engine_alive()' "$(sed -n '/^function do_action/,/^}/p' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc")"
 has 'an unmarked socat is never killed on argv match' 'leaving it alone' "$(cat "$ENGINE")"
 check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
 
@@ -39,7 +42,11 @@ check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$RE
 	echo 'note_exit() { printf "%s\n" "$1" > "'"$WORK"'/exit-reason"; }'
 	echo 'log() { :; }'
 	echo 'kill_workers() { :; }'
-	echo 'ALIVE_MARK=/dev/null'
+	echo 'teardown() { echo torn > "'"$WORK"'/teardown-ran"; }'
+	# a scratch file, never /dev/null: on_signal removes ALIVE_MARK, and
+	# deleting the real device node (as root builds do) breaks every
+	# later >/dev/null redirect in this and following suites
+	echo 'ALIVE_MARK="'"$WORK"'/alive-mark"'
 	cat "$WORK/fn.sh"
 	echo 'trap "on_signal TERM" TERM'
 	echo 'echo alive > "'"$WORK"'/started"'
@@ -76,6 +83,8 @@ fi
 
 begin 'the trap ran (the reason is recorded)'
 if [ "$(cat "$WORK/exit-reason" 2>/dev/null)" = 'signal TERM' ]; then ok; else bad 'signal TERM' "$(cat "$WORK/exit-reason" 2>/dev/null)"; fi
+
+check 'the trap tears down workers and rules before exiting' 1 "$([ -f "$WORK/teardown-ran" ] && echo 1 || echo 0)"
 
 rm -rf "$WORK"
 summary 'engine signal handling'

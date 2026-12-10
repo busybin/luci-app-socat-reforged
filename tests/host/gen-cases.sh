@@ -34,6 +34,13 @@ run_gen() { # run_gen <mode> [paused "sid<TAB>until"] [stopped "sid<TAB>attempts
 		-v stopf="$WORK/out.stopped" \
 		-v dow="${SCHED_DOW-1}" -v hm="${SCHED_HM-12:00}" \
 		-f "$GEN" < "$WORK/in.show"
+	rc=$?
+	# a crashing generator used to pass unnoticed when the (stale or
+	# truncated) output files still matched the expectations
+	if [ "$rc" != 0 ]; then
+		echo "  generator exit code: FAIL (exit $rc)"
+		fail=$(( fail + 1 ))
+	fi
 }
 
 kinds() { awk -F'\t' '{printf "%s/%s ", $1, $2}' "$WORK/out.des" 2>/dev/null; }
@@ -81,7 +88,7 @@ socat.a.dest_port=80
 socat.a.firewall_accept=1
 ' "$WORK/in.show"
 
-gen_case 'udp dual-stack' "$V6" 'a/udp a/udp6 ' '' '
+gen_case 'udp dual-stack' "$V6" 'a/udp a/udp6 ' 'a:IPv6 UDP listener binds :: ' '
 socat.a=config
 socat.a.enable=1
 socat.a.proto=udp
@@ -92,7 +99,7 @@ socat.a.dest_port=53
 socat.a.firewall_accept=1
 ' "$WORK/in.show"
 
-gen_case 'udp family=6 -> v6 only' "$V6" 'a/udp6 ' '' '
+gen_case 'udp family=6 -> v6 only' "$V6" 'a/udp6 ' 'a:IPv6 UDP listener binds :: ' '
 socat.a=config
 socat.a.enable=1
 socat.a.proto=udp
@@ -1469,6 +1476,173 @@ socat.no6.firewall_accept=1
 FIX
 run_gen ''
 check 'a rule with no listener opens no firewall port' '' "$(cat "$WORK/out.fw")"
+
+# ------------------------------------------------------- audit regressions --
+# Two rules claiming one listen port: the first wins, the loser is warned
+# and never emitted (previously both were emitted and one died on bind).
+gen_case 'listen port conflict: first claim wins' "$V6" 'a/tcp a/tcp6 ' 'b:listen port 65130 already used by a, skip ' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65130
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.b=config
+socat.b.enable=1
+socat.b.proto=tcp
+socat.b.listen_port=65130
+socat.b.dest_proto=tcp4
+socat.b.dest_ip=10.0.0.10
+socat.b.dest_port=81
+'
+
+# Same for unix socket paths.
+gen_case 'unix path conflict: first claim wins' '' 'u1/unix ' 'u2:unix socket /var/run/dup.sock already used by u1, skip ' '
+socat.u1=config
+socat.u1.enable=1
+socat.u1.proto=unix
+socat.u1.unix_path=/var/run/dup.sock
+socat.u1.dest_proto=tcp4
+socat.u1.dest_ip=10.0.0.9
+socat.u1.dest_port=80
+socat.u2=config
+socat.u2.enable=1
+socat.u2.proto=unix
+socat.u2.unix_path=/var/run/dup.sock
+socat.u2.dest_proto=tcp4
+socat.u2.dest_ip=10.0.0.10
+socat.u2.dest_port=81
+'
+
+# A duplicated section header (hand-merged config) must not emit the rule
+# twice.
+gen_case 'duplicate section id emits once' "$V6" 'a/tcp a/tcp6 ' '' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65131
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65131
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+'
+
+# Malformed IPv6 allowlist literals used to pass the character filter and
+# poison the whole fw4 table; they are rejected per rule now.
+for badcidr in ':::1/128' '12345::/64' '1:2:3:4:5:6:7:8:9/64'; do
+	gen_case "bad IPv6 source range $badcidr" "$V6" '' 'a:bad source range' "
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65132
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.a.src_allow=$badcidr
+"
+done
+
+# 0377 is 377 decimal (rejected on every awk, not octal-255 on BusyBox).
+gen_case '0377 octet rejected' "$V6" '' 'a:bad dest_ip, skip ' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65133
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=0377.0.0.1
+socat.a.dest_port=80
+'
+
+# Leading zeros are normalized before socat sees them (socat reads them as
+# octal, the firewall as decimal: the two must never disagree).
+gen_case 'leading-zero dest_ip normalized' '' 'a/tcp ' '' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65134
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=010.0.0.9
+socat.a.dest_port=80
+socat.a.backlog=010
+socat.a.timeout=060
+'
+check 'normalized dest_ip in the dial' 1 "$(grep -c 'TCP4:10\.0\.0\.9' "$WORK/out.des")"
+check 'no leading-zero dest_ip anywhere' 0 "$(grep -c '010\.0\.0\.9' "$WORK/out.des")"
+check 'backlog normalized' 1 "$(grep -c 'backlog=10[,	]' "$WORK/out.des")"
+check 'timeout normalized (-T flag)' 1 "$(grep -c -- '-T60' "$WORK/out.des")"
+check 'no leading-zero timeout' 0 "$(grep -c -- '-T060' "$WORK/out.des")"
+
+# A newline inside a quoted UCI value must not inject a new section.
+cat > "$WORK/in.show" <<'FIX'
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65135
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.a.remarks='first line
+socat.evil=config
+socat.evil.proto=tcp
+socat.evil.listen_port=6666
+socat.evil.dest_proto=tcp4
+socat.evil.dest_ip=10.9.9.9
+socat.evil.dest_port=80
+last line'
+FIX
+run_gen "$V6"
+check 'newline in a quoted value injects nothing' 'a/tcp a/tcp6 ' "$(kinds)"
+check 'no evil listener port' 0 "$(grep -c '6666' "$WORK/out.des")"
+
+# A scheduled rule that fails validation must publish no schedule state:
+# the "on" stamp is only written once the rule is known to be emitted.
+SCHED_DOW=1; SCHED_HM=12:00
+gen_case 'schedule: invalid rule publishes nothing' "$V6" '' 'a:bad dest_ip, skip ' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=tcp
+socat.a.listen_port=65136
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=bad host!
+socat.a.dest_port=80
+socat.a.sched_days=1-5
+socat.a.sched_start=08:00
+socat.a.sched_end=18:00
+'
+check 'schedule: no state for the invalid rule' '' "$(sched)"
+
+# mcast_localip must be an IPv4 literal, not a hostname.
+gen_case 'mcast_localip hostname rejected' '' '' 'a:bad mcast_localip, skip ' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=udp
+socat.a.listen_port=65137
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.a.mcast_group=239.1.1.1
+socat.a.mcast_localip=somehost
+'
+
+# Multicast group leading zeros normalized at emission (same octal trap).
+gen_case 'mcast group normalized' '' 'a/udp ' '' '
+socat.a=config
+socat.a.enable=1
+socat.a.proto=udp
+socat.a.listen_port=65138
+socat.a.dest_proto=tcp4
+socat.a.dest_ip=10.0.0.9
+socat.a.dest_port=80
+socat.a.mcast_group=239.010.0.1
+'
+check 'normalized multicast group' 1 "$(grep -c 'ip-add-membership=239\.10\.0\.1' "$WORK/out.des")"
 
 # The engine on the router runs this generator with BusyBox awk, which is not
 # byte-identical to gawk/mawk in its regex handling.  So the entire suite runs

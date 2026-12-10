@@ -684,7 +684,13 @@ ck('proxy_server takes a host name as well as an IPv4 literal',
 	/* ---- one rule's connection log --------------------------------------- */
 	const captureModal = () => {
 		const box = { title: null, kids: null, orig: global.ui.showModal };
-		global.ui.showModal = (t, k) => { box.title = t; box.kids = k; };
+		/* Snapshot the kids array: a real showModal() consumes it at
+		 * call time, so rows pushed into the array afterwards never
+		 * render (the Diagnose port-owner row did exactly that).
+		 * Keeping the reference made the test see rows the browser
+		 * would not.  Appending into a child element still shows,
+		 * which is the fixed Diagnose flow. */
+		global.ui.showModal = (t, k) => { box.title = t; box.kids = Array.isArray(k) ? k.slice() : k; };
 		box.restore = () => { global.ui.showModal = box.orig; };
 		return box;
 	};

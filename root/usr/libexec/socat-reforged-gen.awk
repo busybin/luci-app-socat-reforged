@@ -132,25 +132,83 @@ function ok_mgroup(v,  o) {
 # added back for a bare IPv6 literal because socat's range= needs them, and a
 # hostname is deliberately not accepted (it would resolve at bind time and
 # silently widen the rule).
-function ok_v4(s,  o, i) {
+function ok_v4(s,  o, i, p) {
 	if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 0
 	split(s, o, ".")
-	for (i = 1; i <= 4; i++)
-		if (o[i] + 0 > 255) return 0
+	# plain_num() first: "+0" coercion of a leading-zero octet is
+	# implementation-defined (BusyBox awk reads octal, gawk decimal), so
+	# "0377" must be rejected as 377 > 255 on every awk, not accepted as
+	# 255 on the router and refused on the test host.
+	for (i = 1; i <= 4; i++) {
+		p = plain_num(o[i])
+		if (length(p) > 3 || p + 0 > 255) return 0
+	}
 	return 1
 }
 
-function ok_cidr(v,  n, a, b) {
+function norm_v4(s,  o, i, r) {
+	split(s, o, ".")
+	r = plain_num(o[1])
+	for (i = 2; i <= 4; i++) r = r "." plain_num(o[i])
+	return r
+}
+
+# Strict IPv6 literal: 1-4 hex digits per group, at most one "::"
+# compression, no leading/trailing single colon, and (without "::")
+# exactly 8 groups - an embedded dotted-quad tail counts as two.  A
+# character-class check alone let ":::1", "1:2:3:4:5:6:7:8:9" and
+# "12345::" through to the socat command line (dead listener) and, in
+# bare form, into the firewall file (one bad src_ip fails fw4 check
+# and the engine then removes *all* of our accept rules).
+function ok_v6addr(a,  n, parts, i, p, ng, dc, tmp, at) {
+	if (a !~ /:/) return 0
+	if (a ~ /:::/) return 0
+	if (substr(a, 1, 1) == ":" && substr(a, 1, 2) != "::") return 0
+	if (substr(a, length(a), 1) == ":" && substr(a, length(a) - 1, 2) != "::") return 0
+	dc = 0
+	tmp = a
+	while ((at = index(tmp, "::")) > 0) { dc++; tmp = substr(tmp, at + 2) }
+	if (dc > 1) return 0
+	n = split(a, parts, ":")
+	ng = 0
+	for (i = 1; i <= n; i++) {
+		p = parts[i]
+		if (p == "") continue
+		if (p ~ /\./) {
+			if (i != n || !ok_v4(p)) return 0
+			ng += 2
+			continue
+		}
+		if (p !~ /^[0-9A-Fa-f]{1,4}$/) return 0
+		ng++
+	}
+	if (dc == 0) return (ng == 8)
+	return (ng <= 7)
+}
+
+function norm_v6addr(a,  n, parts, i, r) {
+	if (a ~ /\./) {
+		n = split(a, parts, ":")
+		parts[n] = norm_v4(parts[n])
+		r = parts[1]
+		for (i = 2; i <= n; i++) r = r ":" parts[i]
+		return r
+	}
+	return a
+}
+
+function ok_cidr(v,  n, a, b, pb) {
 	n = index(v, "/")
 	if (n == 0) return 0
 	a = substr(v, 1, n - 1)
 	b = substr(v, n + 1)
-	if (b !~ /^[0-9]+$/ || length(b) > 3) return 0
-	b = plain_num(b) + 0
+	pb = plain_num(b)
+	if (b !~ /^[0-9]+$/ || length(pb) > 3) return 0
+	b = pb + 0
 	if (a ~ /:/) {
 		if (substr(a, 1, 1) == "[" && substr(a, length(a), 1) == "]")
 			a = substr(a, 2, length(a) - 2)
-		if (a !~ /^[0-9A-Fa-f:.]+$/ || a !~ /:/) return 0
+		if (!ok_v6addr(a)) return 0
 		return (b <= 128)
 	}
 	if (!ok_v4(a)) return 0
@@ -160,7 +218,7 @@ function ok_cidr(v,  n, a, b) {
 # "a,b , c" -> ",range=a,range=b,range=c"; sets CIDR_ERR on a bad entry.
 # Empty entries are ignored; the count is capped so the command line stays
 # bounded even if the field is pasted full of networks.
-function cidr_opts(v,  arr, n, i, item, at, addr) {
+function cidr_opts(v,  arr, n, i, item, at, addr, pfx) {
 	CIDR_ERR = ""; SRC4 = ""; SRC6 = ""; SRC4F = ""; SRC6F = ""
 	if (v == "") return 0
 	n = split(v, arr, ",")
@@ -173,13 +231,20 @@ function cidr_opts(v,  arr, n, i, item, at, addr) {
 		if (!ok_cidr(item)) { CIDR_ERR = "bad source range, skip"; return 0 }
 		at = index(item, "/")
 		addr = substr(item, 1, at - 1)
+		# Normalise every number before it is printed: socat reads a
+		# leading-zero octet as octal (inet_aton) while nft/fw4 read it
+		# as decimal, so a padded range would mean different networks
+		# to the listener and to the firewall.
+		pfx = plain_num(substr(item, at + 1)) + 0
 		if (addr ~ /:/) {
 			if (substr(addr, 1, 1) == "[") addr = substr(addr, 2, length(addr) - 2)
-			SRC6 = SRC6 ",range=[" addr "]" substr(item, at)
-			SRC6F = SRC6F "," addr substr(item, at)
+			addr = norm_v6addr(addr)
+			SRC6 = SRC6 ",range=[" addr "]/" pfx
+			SRC6F = SRC6F "," addr "/" pfx
 		} else {
-			SRC4 = SRC4 ",range=" item
-			SRC4F = SRC4F "," item
+			addr = norm_v4(addr)
+			SRC4 = SRC4 ",range=" addr "/" pfx
+			SRC4F = SRC4F "," addr "/" pfx
 		}
 	}
 	return 1
@@ -229,7 +294,46 @@ function lport_parse(v,  a, b, n) {
 # "IPv6 domain silently does not forward" class of bug.
 function dial_host(h) { return (h ~ /:/) ? "[" h "]" : h }
 
-function emit(sid, kind, port, cmd,  key) {
+function emit(sid, kind, port, cmd,  key, dom, path, ci) {
+	# One owner per listen socket: a second rule claiming the same
+	# (protocol family, port) - or the same unix path - would only fail
+	# to bind, flap against auto-stop, and still open the firewall port
+	# (the fw line follows EMIT4/EMIT6 below).  The later rule is warned
+	# about and skipped instead; the first one keeps the socket.
+	# Multicast receivers are keyed by group too: several RECVFROM
+	# listeners may share a port for *different* groups legitimately.
+	if (kind == "unix") {
+		ci = index(cmd, "UNIX-LISTEN:")
+		path = substr(cmd, ci + 12)
+		ci = index(path, ",")
+		if (ci > 0) path = substr(path, 1, ci - 1)
+		dom = "unix:" path
+	} else if (kind == "tcp" || kind == "ssltcp") {
+		dom = "t4:" port
+	} else if (kind == "tcp6") {
+		dom = "t6:" port
+	} else if (kind == "udp") {
+		dom = "u4:" port
+		ci = index(cmd, "ip-add-membership=")
+		if (ci > 0) {
+			path = substr(cmd, ci + 18)
+			ci = index(path, ":")
+			if (ci > 0) dom = "u4m:" port ":" substr(path, 1, ci - 1)
+		}
+	} else {
+		dom = "u6:" port
+	}
+	if (dom in LISTEN_USED) {
+		if (!(sid SUBSEP dom in CONFL_WARNED)) {
+			CONFL_WARNED[sid SUBSEP dom] = 1
+			if (kind == "unix")
+				warn(sid, "unix socket " path " already used by " LISTEN_USED[dom] ", skip")
+			else
+				warn(sid, "listen port " port " already used by " LISTEN_USED[dom] ", skip")
+		}
+		return
+	}
+	LISTEN_USED[dom] = sid
 	key = cmd
 	gsub(/ /, "", key)
 	print sid "\t" kind "\t" port "\t" key "\t" cmd > desf
@@ -259,6 +363,9 @@ BEGIN {
 	bs = sprintf("%c", 92)      # backslash
 	esc = sq bs sq sq           # UCI escaped quote: '\''
 	nsec = 0
+	NRAW = 0
+	pending = 0
+	cur = ""
 	KA = "keepalive,keepidle=60,keepintvl=10,keepcnt=5"
 	# max listeners one rule may spawn through a port range
 	LPORT_CAP = 256
@@ -284,6 +391,23 @@ BEGIN {
 	}
 }
 
+# 1 when s ends inside an unclosed single-quoted UCI value.  A raw newline
+# inside a value splits one `uci show` line into several physical lines;
+# joining the continuations back keeps such a value one value (its
+# validators then reject it) instead of letting the tail parse as fresh
+# lines - up to a whole smuggled-in section.  The UCI quote escape is
+# '\'' (close, escaped quote, reopen); the scan skips it as one unit.
+function quote_open(s,   i, c, inq) {
+	inq = 0
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c != sq) continue
+		if (substr(s, i, 4) == esc) { i += 3; continue }
+		inq = !inq
+	}
+	return inq
+}
+
 function parse_line(line,   rest,eq,val,lhs,dot,sec,optname,i) {
 	if (substr(line, 1, 6) != "socat.")
 		return
@@ -296,7 +420,14 @@ function parse_line(line,   rest,eq,val,lhs,dot,sec,optname,i) {
 	# header only when options follow it (see the pass-1 loop): an option
 	# whose value is the word "config" must not become a section
 	if (val == "config" && (lhs in owns)) {
-		secs[++nsec] = lhs
+		# A repeated section header (hand-edited UCI) must not emit the
+		# rule twice: the global V table already holds the latest
+		# values, so register the section once and let its following
+		# options overwrite.
+		if (!(lhs in SEC_SEEN)) {
+			SEC_SEEN[lhs] = 1
+			secs[++nsec] = lhs
+		}
 		return
 	}
 	# option line: split on the LAST dot (option names never contain one)
@@ -312,12 +443,26 @@ function parse_line(line,   rest,eq,val,lhs,dot,sec,optname,i) {
 	V[sec, optname] = val
 }
 
-{ raw[NR] = $0 }
+{
+	if (pending) {
+		cur = cur "\n" $0
+	} else {
+		cur = $0
+	}
+	if (quote_open(cur)) {
+		pending = 1
+		next
+	}
+	pending = 0
+	raw[++NRAW] = cur
+	cur = ""
+}
 
 END {
+	if (pending) raw[++NRAW] = cur
 	# A header is "socat.<lhs>=config" only when options follow it
 	# ("socat.<lhs>.<opt>=..."), so collect those prefixes first.
-	for (n = 1; n <= NR; n++) {
+	for (n = 1; n <= NRAW; n++) {
 		l = raw[n]
 		if (substr(l, 1, 6) != "socat.") continue
 		r = substr(l, 7)
@@ -329,7 +474,7 @@ END {
 			if (substr(h, i, 1) == ".") { d = i; break }
 		if (d > 0) owns[substr(h, 1, d - 1)] = 1
 	}
-	for (n = 1; n <= NR; n++)
+	for (n = 1; n <= NRAW; n++)
 		parse_line(raw[n])
 
 	for (i = 1; i <= nsec; i++) {
@@ -382,6 +527,7 @@ END {
 		send     = V[sid, "sched_end"]
 		connlog  = V[sid, "conn_log"]
 
+		SCHED_ON = ""
 		if (en == "")                      # missing enable == enabled (UI default)
 			en = "1"
 		if (en != "1") {
@@ -424,10 +570,17 @@ END {
 				SC_STATE = "on"
 			else
 				SC_STATE = "off"
-			if (schedf != "")
-				print sid "\t" SC_STATE > schedf
-			if (SC_STATE == "off")
+			if (SC_STATE == "off") {
+				# "off" is final right away: the rule is skipped either
+				# way, so publishing it here cannot lie.
+				if (schedf != "")
+					print sid "\t" SC_STATE > schedf
 				continue
+			}
+			# "on" is published only after every later validation has
+			# passed (just before the emit loop): a rule rejected for a
+			# bad proto/port/target must not report "scheduled on".
+			SCHED_ON = sid
 		}
 		if (!ok_flag(connlog))             { warn(sid, "bad conn_log, skip"); continue }
 		CONNLOG = (connlog == "1") ? "1" : ""
@@ -457,6 +610,13 @@ END {
 		if (!ok_flag(syslog))              { warn(sid, "bad system_log, skip"); continue }
 		if (!ok_flag(kalive))              { warn(sid, "bad keepalive, skip"); continue }
 		if (laddr != "" && !ok_host(laddr)) { warn(sid, "bad listen_addr, skip"); continue }
+		# a dotted quad must be a real one (0377-style octets rejected)
+		# and is normalized: socat reads leading zeros as octal, the
+		# firewall as decimal, and bind= must agree with both
+		if (laddr ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+			if (!ok_v4(laddr)) { warn(sid, "bad listen_addr, skip"); continue }
+			laddr = norm_v4(laddr)
+		}
 		if (laddr ~ /:/ && fam != "6" && (proto == "tcp" || proto == "udp"))
 			warn(sid, "listen_addr is IPv6-only - the IPv4 listener stays on the wildcard")
 		if (uuser != "" && !ok_user(uuser)) { warn(sid, "bad user, skip"); continue }
@@ -473,13 +633,14 @@ END {
 		if (maxkids != "" && !ok_uint(maxkids, 1, 1000))  { warn(sid, "bad max_children, skip"); continue }
 		if (tmo != "" && !ok_uint(tmo, 1, 86400))          { warn(sid, "bad timeout, skip"); continue }
 		if (mcttl != "" && !ok_uint(mcttl, 1, 255))        { warn(sid, "bad mcast_ttl, skip"); continue }
+		if (mcttl != "") mcttl = plain_num(mcttl) + 0
 		if (mcttl == "") mcttl = "1"
 		if (proto == "ssl") {
 			if (ucert == "" || !ok_path(ucert)) { warn(sid, "bad ssl_cert, skip"); continue }
 			if (ukey  == "" || !ok_path(ukey))  { warn(sid, "bad ssl_key, skip"); continue }
 		}
 		# globals build_cmd prefixes
-		TMO = (tmo != "") ? tmo : ""
+		TMO = (tmo != "") ? plain_num(tmo) + 0 : ""
 		SYSLOG_ON = (syslog == "1") ? "1" : ""
 
 		# ---- listen ports: none for unix, single port or range otherwise ---
@@ -507,12 +668,14 @@ END {
 				mcgrp = ""
 			}
 			else if (!ok_mgroup(mcgrp)) { warn(sid, "bad mcast_group, skip"); continue }
-			else if (mclip != "" && !ok_host(mclip)) { warn(sid, "bad mcast_localip, skip"); continue }
+			else if (mclip != "" && !ok_v4(mclip)) { warn(sid, "bad mcast_localip, skip"); continue }
 			else {
 				# ip-add-membership=<group>:<local ip> joins the group (0.0.0.0 =
 				# let the kernel pick); bind=<group> keeps two rules on the
 				# same port from receiving each other's stream;
 				# so-bindtodevice pins the receive interface.
+				mcgrp = norm_v4(mcgrp)
+				if (mclip != "") mclip = norm_v4(mclip)
 				lp_if = mclip
 				if (lp_if == "") lp_if = "0.0.0.0"
 				MC_RECV = ",ip-add-membership=" mcgrp ":" lp_if ",bind=" mcgrp
@@ -535,6 +698,7 @@ END {
 		}
 		else if (dproto == "mcast") {
 			if (!ok_mgroup(mcdgrp)) { warn(sid, "bad mcast_dst_group, skip"); continue }
+			mcdgrp = norm_v4(mcdgrp)
 			if (!ipport(mcdp))      { warn(sid, "bad mcast_dst_port, skip"); continue }
 			mcdp = plain_num(mcdp) + 0
 			# UDP4-DATAGRAM is send-only, so a relayed stream expects nothing back
@@ -547,6 +711,10 @@ END {
 		}
 		else if (dproto == "ssl") {
 			if (dip == "" || !ok_host(dip)) { warn(sid, "bad dest_ip, skip"); continue }
+			if (dip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+				if (!ok_v4(dip)) { warn(sid, "bad dest_ip, skip"); continue }
+				dip = norm_v4(dip)
+			}
 			if (!ipport(dp))                { warn(sid, "bad dest_port, skip"); continue }
 			dp = plain_num(dp) + 0
 			DIAL = "OPENSSL:" dial_host(dip) ":" dp
@@ -572,7 +740,7 @@ END {
 			# and then fails on every connection ("TCP4: wrong number of
 			# parameters"), so the rule would look healthy and forward nothing.
 			if (dip ~ /:/ && (dproto == "tcp4" || dproto == "udp4")) {
-				warn(sid, "an IPv6 target needs dest_proto tcp6/udp6/tls, skip")
+				warn(sid, "an IPv6 target needs dest_proto tcp6/udp6/ssl, skip")
 				continue
 			}
 			# ...and its mirror image: getaddrinfo with AF_INET6 rejects a v4
@@ -585,6 +753,12 @@ END {
 				continue
 			}
 
+			# dotted-quad destinations: strict-validate and normalize
+			# (see the ssl branch) before any dial address is built
+			if (dip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+				if (!ok_v4(dip)) { warn(sid, "bad dest_ip, skip"); continue }
+				dip = norm_v4(dip)
+			}
 			if (prox != "" && prox != "none") {
 				if (dproto != "tcp4") { warn(sid, "proxy only valid with tcp4 target, skip"); continue }
 				if (pserv == "") pserv = "127.0.0.1"
@@ -592,6 +766,10 @@ END {
 				if (!ipport(pport))          { warn(sid, "bad proxy_port, skip"); continue }
 				pport = plain_num(pport) + 0
 				if (!ok_host(pserv))         { warn(sid, "bad proxy_server, skip"); continue }
+				if (pserv ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+					if (!ok_v4(pserv)) { warn(sid, "bad proxy_server, skip"); continue }
+					pserv = norm_v4(pserv)
+				}
 				# the proxy address is "SOCKS4A:<proxy>:<host>:<port>", so a v6
 				# literal in the proxy field adds the colons the parser counts
 				# fields on and socat refuses the address outright
@@ -657,9 +835,9 @@ END {
 		if (nodelay == "1" && (proto == "tcp" || proto == "ssl"))
 			LOPT = LOPT ",nodelay"
 		if (backlog != "" && (proto == "tcp" || proto == "ssl"))
-			LOPT = LOPT ",backlog=" backlog
+			LOPT = LOPT ",backlog=" plain_num(backlog) + 0
 		if (maxkids != "" && (proto == "tcp" || proto == "ssl"))
-			LOPT = LOPT ",max-children=" maxkids
+			LOPT = LOPT ",max-children=" plain_num(maxkids) + 0
 
 		# per-rule warnings: only once, not once per port
 		if (fam == "6" && ipv6 == "" && proto != "unix")
@@ -671,6 +849,12 @@ END {
 		# honoured: say so instead of silently binding every v6 address
 		if (proto == "udp" && MC_RECV == "" && laddr != "" && BIND6 != "")
 			warn(sid, "listen_addr is ignored on an IPv6 UDP listener (socat limitation)")
+		# Without a bind= the UDP6 listener sits on the v6 wildcard: LAN
+		# and ULA peers can reach the forward too, and only the firewall
+		# zone stands in between.  That asymmetric exposure (TCP6 binds
+		# the WAN address) deserves a standing warning, not silence.
+		if (proto == "udp" && MC_RECV == "" && fam != "4" && V6OK && ipv6 != "")
+			warn(sid, "IPv6 UDP listener binds :: (socat has no bind= on UDP6-LISTEN)")
 		# socat has no IPv6-capable OpenSSL listener (see the emit block), so an
 		# explicit family=6 TLS rule cannot be honoured at all: skipping it with a
 		# warning is better than starting a listener that dies on start.
@@ -707,6 +891,10 @@ END {
 			if (!V4OK && proto == "ssl")
 				continue
 		}
+
+		# Every validation passed: a deferred "scheduled on" may publish now.
+		if (SCHED_ON != "" && schedf != "")
+			print SCHED_ON "\ton" > schedf
 
 		for (lp = LP_FROM; lp <= LP_TO; lp++) {
 			EMIT4 = 0; EMIT6 = 0

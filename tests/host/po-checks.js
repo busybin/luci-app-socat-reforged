@@ -13,6 +13,9 @@
  *   - %s / %d placeholders survive translation (count and kind)
  *   - the header Language matches the directory and the 7 shipped languages
  *     all exist (English is the source language and needs no catalogue)
+ *   - the template matches the code: every _(msgid) in the view is in the
+ *     template, and every template entry is still used (no missing or
+ *     dead strings)
  *
  * Usage: node tests/host/po-checks.js [repo]
  */
@@ -153,6 +156,42 @@ for (const lang of LANGS) {
 	const same = po.entries.filter((e) => e.msgstr === e.msgid).length;
 	ck(lang + ': entries really were translated', true,
 		same <= Math.floor(po.entries.length / 10));
+}
+
+/* ---------------------------------------------------- code <-> template */
+/* The checks above only prove the catalogues match the template; a string
+ * the view uses but the template never learned (untranslated forever) or a
+ * template entry the view no longer uses (dead weight in every catalogue)
+ * passed silently.  Extract the view's msgids - _(...) literals plus the
+ * trDetail switch labels it returns through _(s) - and require an exact
+ * match with the template. */
+{
+	const src = fs.readFileSync(path.join(
+		REPO, 'htdocs/luci-static/resources/view/network/socat-reforged.js'), 'utf8');
+	const jsUnesc = (s) => s.replace(/\\(.)/g, (_m, c) =>
+		(c === 'n') ? '\n' : (c === 't') ? '\t' : c);
+	const codeIds = new Set();
+	const litRe = /_\((['"])((?:\\.|(?!\1)[^\\])*)\1\)/g;
+	let m;
+	while ((m = litRe.exec(src)))
+		codeIds.add(jsUnesc(m[2]));
+	const t0 = src.indexOf('function trDetail');
+	const t1 = (t0 >= 0) ? src.indexOf('return _(s);', t0) : -1;
+	if (t0 >= 0 && t1 > t0) {
+		const seg = src.slice(t0, t1);
+		const caseRe = /case\s+(['"])((?:\\.|(?!\1)[^\\])*)\1\s*:/g;
+		while ((m = caseRe.exec(seg)))
+			codeIds.add(jsUnesc(m[2]));
+	}
+	/* parsePo keeps PO escape sequences raw; un() them so they compare
+	 * equal to the JS literals' actual characters */
+	const potSet = new Set(potIds.map(un));
+	const missing = [...codeIds].filter((x) => !potSet.has(x));
+	ck('every code msgid is in the template', 'none',
+		missing.length ? missing.length + ' missing: ' + JSON.stringify(missing[0]) : 'none');
+	const dead = [...potSet].filter((x) => !codeIds.has(x));
+	ck('no dead msgid in the template', 'none',
+		dead.length ? dead.length + ' dead: ' + JSON.stringify(dead[0]) : 'none');
 }
 
 console.log('\ntranslation checks: ' + pass + ' passed, ' + fail + ' failed');

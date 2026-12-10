@@ -12,7 +12,7 @@ PURGE=0
 echo "stopping the engine ..."
 /etc/init.d/socat-reforged stop >/dev/null 2>&1 || true
 /etc/init.d/socat-reforged disable >/dev/null 2>&1 || true
-for p in $(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh$' 2>/dev/null); do kill -9 "$p" 2>/dev/null || true; done
+for p in $(pgrep -f '^(/bin/)?sh /etc/socat-boot.sh( |$)' 2>/dev/null); do kill -9 "$p" 2>/dev/null || true; done
 [ -x /etc/socat-boot.sh ] && /etc/socat-boot.sh cleanup >/dev/null 2>&1 || true
 
 echo "removing firewall rules ..."
@@ -45,6 +45,7 @@ rm -f /usr/share/luci/menu.d/luci-app-socat-reforged.json
 rm -f /usr/share/ucitrack/luci-app-socat-reforged.json
 rm -f /www/luci-static/resources/view/network/socat-reforged.js
 rm -rf /var/run/socat-reforged /var/run/socat-reforged-update
+rm -f /var/run/socat-reforged.hb
 rm -rf /etc/socat-reforged-backup
 rm -f /var/log/socat-reforged.log
 rm -f /tmp/socat-reforged-update.state /tmp/socat-reforged-update.log

@@ -180,11 +180,16 @@ openssl req -x509 -newkey rsa:2048 -keyout /tmp/matrix-k.pem -out /tmp/matrix-c.
 
 # ",user=nobody" needs root: socat chowns a unix socket to that user, and some
 # builds need the privilege to resolve a datagram family.  Drop it (with a note)
-# when the suite runs unprivileged instead of failing there.
-if [ "$(id -u)" != "0" ]; then
+# when the suite runs unprivileged instead of failing there.  The probe is a
+# real chown, not an id check: inside a user namespace id -u is 0 while uid
+# 65534 is unmapped, and socat then dies with EINVAL on the chown.
+probe=$(mktemp)
+: > "$probe"
+if ! chown 65534 "$probe" 2>/dev/null; then
 	sed -i '/\.user=nobody$/d' "$WORK/in.show"
-	printf '  %-42s %s\n' 'user=nobody cases' '(skipped: not root)'
+	printf '  %-42s %s\n' 'user=nobody cases' '(skipped: uid 65534 not chownable here)'
 fi
+rm -f "$probe"
 
 awk -v ipv6="2001:db8:1::2" -v socat="$SOCAT" \
 	-v desf="$WORK/des" -v warnf="$WORK/warn" -v fwf="$WORK/fw" \

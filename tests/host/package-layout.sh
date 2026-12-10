@@ -266,6 +266,72 @@ done
 check 'the backend never calls ucode-missing String()' 0 \
 	"$(grep -c 'String(' "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc" || true)"
 
+# the backend method stays (root and custom ACLs may grant it), but the
+# app's own ACL must not hand reload to every session that can open the page
+check 'the ACL does not grant reload' 0 "$(grep -c '"reload"' "$acl" || true)"
+check 'LUCI_DEPENDS pulls firewall4 + nftables' 2 \
+	"$(grep -o '+firewall4\|+nftables' "$REPO/Makefile" | wc -l | tr -d ' ')"
+
+# No ucode interpreter exists on a plain dev/CI host, so the backend used
+# to be checked by grep alone (a truncated or brace-broken .uc passed
+# everywhere until it met a router).  This scanner walks the file outside
+# strings/comments/templates and requires balanced delimiters; the router
+# suite (tests/router/backend-checks.uc) remains the execution check.
+cat > "$WORK/ucbalance.awk" <<'AWKEOF'
+BEGIN { st = "n"; pd = 0; cd = 0; sd = 0; sp = 0; bad = 0 }
+function fail(m) { if (!bad) { print "unbalanced: " m " near line " NR; bad = 1 } }
+{
+	line = $0
+	for (i = 1; i <= length(line); i++) {
+		c = substr(line, i, 1); nx = substr(line, i + 1, 1)
+		if (st == "lc") continue
+		if (st == "bc") { if (c == "*" && nx == "/") { st = "n"; i++ } continue }
+		if (st == "sq" || st == "dq") {
+			if (c == "\\") i++
+			else if ((st == "sq" && c == "'") || (st == "dq" && c == "\"")) st = "n"
+			continue
+		}
+		if (st == "tpl") {
+			if (c == "\\") i++
+			else if (c == "`") st = "n"
+			else if (c == "$" && nx == "{") { sp++; bd[sp] = 0; cd++; st = "n"; i++ }
+			continue
+		}
+		if (c == "/" && nx == "/") { st = "lc"; i++; continue }
+		if (c == "/" && nx == "*") { st = "bc"; i++; continue }
+		if (c == "'") { st = "sq"; continue }
+		if (c == "\"") { st = "dq"; continue }
+		if (c == "`") { st = "tpl"; continue }
+		if (c == "(") { pd++; continue }
+		if (c == "[") { sd++; continue }
+		if (c == "{") { cd++; if (sp > 0) bd[sp]++; continue }
+		if (c == ")") { pd--; if (pd < 0) fail("unmatched )"); continue }
+		if (c == "]") { sd--; if (sd < 0) fail("unmatched ]"); continue }
+		if (c == "}") {
+			cd--
+			if (cd < 0) fail("unmatched }")
+			if (sp > 0) {
+				if (bd[sp] == 0) { sp--; st = "tpl" }
+				else bd[sp]--
+			}
+			continue
+		}
+	}
+	if (st == "lc") st = "n"
+	else if (st == "sq" || st == "dq") fail("unterminated string at end of line")
+}
+END {
+	if (st == "bc") fail("unterminated comment")
+	if (st == "tpl") fail("unterminated template string")
+	if (sp > 0) fail("unterminated template expression")
+	if (pd != 0 || cd != 0 || sd != 0)
+		fail("open delimiters at end of file: ()=" pd " {}=" cd " []=" sd)
+	exit bad
+}
+AWKEOF
+awk -f "$WORK/ucbalance.awk" "$REPO/root/usr/share/rpcd/ucode/luci.socat-reforged.uc" >/dev/null 2>&1 && rc=0 || rc=1
+check 'the ucode backend is delimiter-balanced' 0 "$rc"
+
 # generated test scratch must never become a tracked artifact 
 check 'test scratch directories are git-ignored' 1 "$(grep -c '^\.work-\*/' "$REPO/.gitignore" || true)"
 check 'no scratch directory is tracked' 0 "$(git -C "$REPO" ls-files | grep -c '/\.work-' || true)"

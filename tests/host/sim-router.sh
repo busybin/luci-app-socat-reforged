@@ -35,8 +35,33 @@ fi
 # only works as root.  Say so once instead of failing every scenario.
 [ "$(id -u)" = "0" ] || echo "  (unprivileged: user=nobody is stripped from the fixtures)"
 
+# The fixtures bind fixed 21xxx ports.  If one is already taken (the
+# operator's own forwarder, a leftover from a SIGKILLed run), every
+# scenario fails with bind errors that point at the engine instead of
+# the environment - refuse to start and say which port.
+for port in $(grep -oE '\b21[0-9]{3}\b' "$0" | sort -u); do
+	hex=$(printf '%04X' "$port")
+	if awk -v h="$hex" 'FNR>1 { split($2, a, ":"); if (a[2] == h && $4 == "0A") f = 1 } END { exit !f }' \
+		/proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+		echo "sim-router: port $port is already listening; the fixtures need it free" >&2
+		exit 1
+	fi
+done
+
 prepare() { # prepare <scenario>
 	SC="$1"
+	# Sweep workers a SIGKILLed scenario left behind (their pid files
+	# are still in the old run dir): an orphan socat keeps its fixture
+	# port and makes the next scenario fail at bind time.  Only pids
+	# whose cmdline is really a socat are touched.
+	for pf in "$SIM"/run/pids/*; do
+		[ -f "$pf" ] || continue
+		p=$(cat "$pf" 2>/dev/null)
+		case "$p" in (*[!0-9]*|'') continue ;; esac
+		if [ -r "/proc/$p/cmdline" ] && tr '\0' ' ' < "/proc/$p/cmdline" | grep -q socat; then
+			kill "$p" 2>/dev/null
+		fi
+	done
 	rm -rf "$SIM"; mkdir -p "$SIM/bin" "$SIM/etc" "$SIM/run"
 	cp "$REPO/root/etc/socat-boot.sh" "$SIM/socat-boot.sh"
 	cp "$REPO/root/usr/libexec/socat-reforged-gen.awk"   "$SIM/gen.awk"
@@ -542,9 +567,9 @@ fixtures "$SC"
 PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" >/dev/null 2>&1 &
 LOOP=$!
 sleep "$SECS"
-# the two rules sharing a port are retried independently, so a sample taken
-# while one is being restarted sees both down (seen once on CI); the steady
-# state has exactly one of them reporting the clash
+# the generator refuses the second claim on the shared port, so no rule
+# reports a bind clash in the state file; sample until stable anyway so a
+# mid-restart snapshot cannot flake the count
 clash_n() { awk 'NR>1 && $5!="-"{print $1}' "$SIM/run/state" 2>/dev/null | sort -u | grep -c .; }
 prev=-1
 for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -563,10 +588,15 @@ EOF
 check 'scenario 8: zones' 'wan' "$Z"
 check 'scenario 8: range + clash listeners' 'tcp tcp tcp tcp tcp6 tcp6 tcp6 tcp6' "$L"
 check 'scenario 8: firewall src zones' 'wan' "$S"
-check 'scenario 8: exactly one clash error' 1 "$(clash_n)"
-check 'scenario 8: per-rule pid files for a shared port' 4 \
+# The generator now refuses the second claim on a port outright (warned,
+# no listener attempted), so there is no bind clash to report: the shared
+# port has exactly one owner (tcp+tcp6 = 2 runtime file pairs).
+check 'scenario 8: the losing rule reports no clash error' 0 "$(clash_n)"
+check 'scenario 8: the clash is warned about' 1 \
+	"$([ "$(grep -c 'already used by' "$SIM/engine-logfile.log" 2>/dev/null)" -ge 1 ] && echo 1 || echo 0)"
+check 'scenario 8: per-rule pid files for a shared port' 2 \
 	"$(ls "$SIM/run/pids" 2>/dev/null | grep -c '21075')"
-check 'scenario 8: per-rule stderr files for a shared port' 4 \
+check 'scenario 8: per-rule stderr files for a shared port' 2 \
 	"$(ls "$SIM/run/err" 2>/dev/null | grep -c '21075')"
 
 check 'scenario 8: the allowlist reaches the firewall (v4)' 1 \
@@ -590,6 +620,9 @@ fixtures "$SC"
 PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" >/dev/null 2>&1 &
 LOOP=$!
 sleep "$SECS"
+# snapshot before the kill: shutdown teardown stops the workers, and
+# socat unlinks its socket on the way out
+sock_up=$([ -S "$SIM/run/sim.sock" ] && echo 1 || echo 0)
 kill "$LOOP" 2>/dev/null
 wait "$LOOP" 2>/dev/null
 for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
@@ -605,7 +638,7 @@ check 'scenario 9: the multicast rule opens a tcp/udp port' 1 "$(grep -c 'socat_
 check 'scenario 9: ...and an IGMP accept rule' 1 "$(grep -c 'socat_reforged_igmp_[0-9]*_[0-9]*=rule' "$SIM/fw.log" 2>/dev/null)"
 check 'scenario 9: the IGMP rule is proto igmp' 1 "$(grep -c 'socat_reforged_igmp_[0-9]*_[0-9]*\.proto=igmp' "$SIM/fw.log" 2>/dev/null)"
 check 'scenario 9: the unix rule opens no port' 0 "$(grep -c 'socat_reforged_tcp' "$SIM/fw.log" 2>/dev/null)"
-check 'scenario 9: the unix listener socket exists' 1 "$([ -S "$SIM/run/sim.sock" ] && echo 1 || echo 0)"
+check 'scenario 9: the unix listener socket exists' 1 "$sock_up"
 cleanup
 
 # scenario 11: temporary pause + peer allowlist.  The pause marker is written
@@ -638,9 +671,18 @@ check 'scenario 11: a v4-only allowlist drops the v6 listener' 0 \
 check 'scenario 11: a paused rule emits no warning' 0 \
 	"$(grep -c 'no IPv6 range' "$SIM/engine-logfile.log" 2>/dev/null)"
 
-# expire the marker: the next reconcile prunes it and the rule comes back
+# expire the marker: the next engine pass prunes it and the rule comes
+# back.  The loop is restarted rather than driven with a one-shot
+# reconcile because the phase-1 SIGTERM ran teardown, which leaves the
+# stopped tombstone a one-shot must refuse (that refusal is covered by
+# the engine-signal suite); a fresh loop clears it and prunes here.
 printf '%s\n' "$(( $(date +%s) - 60 ))" > "$SIM/run/pause/simpaused"
-PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" reconcile >/dev/null 2>&1
+PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" >/dev/null 2>&1 &
+LOOP=$!
+sleep "$SECS"
+kill "$LOOP" 2>/dev/null
+wait "$LOOP" 2>/dev/null
+for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
 sleep 1
 check 'scenario 11: an expired pause marker is removed' 0 \
 	"$(ls "$SIM/run/pause" 2>/dev/null | grep -c simpaused)"
@@ -674,15 +716,17 @@ if [ "$SOCAT_HAS_SSL" = 1 ]; then
 	PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" >/dev/null 2>&1 &
 	LOOP=$!
 	sleep "$SECS"
+	# snapshot before the kill: shutdown teardown stops the TLS worker
+	# too, so the port is only observable while the loop runs.
+	# 21095 == 0x5267 in /proc/net/tcp
+	tls_listening=$(awk 'FNR>1 && toupper($2) ~ /:5267$/ && $4=="0A"' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -c .)
 	kill "$LOOP" 2>/dev/null
 	wait "$LOOP" 2>/dev/null
 	for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
 	sleep 1
 	check 'scenario 10: the TLS listener is tracked' 1 \
 		"$(awk 'NR>1 && $2=="ssltcp" && $4!="-"' "$SIM/run/state" 2>/dev/null | grep -c .)"
-	# 21095 == 0x5267 in /proc/net/tcp
-	check 'scenario 10: ...and it is really listening' 1 \
-		"$(awk 'FNR>1 && toupper($2) ~ /:5267$/ && $4=="0A"' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -c .)"
+	check 'scenario 10: ...and it is really listening' 1 "$tls_listening"
 	# drop the rule: the engine must stop the listener it started itself
 	cat > "$SIM/etc/socat" <<'EOF'
 socat.reforged=internal
@@ -771,11 +815,14 @@ printf 'fail %s z:wan|f:' "$(( $(awk '{printf "%d", $1}' /proc/uptime) - 5 ))" >
 PATH="$SIM/bin:$PATH" sh "$SIM/socat-boot.sh" >/dev/null 2>&1 &
 LOOP=$!
 sleep 4
+# snapshot before the kill: shutdown teardown reloads the firewall
+# while removing our rules, which is not a rebuild
+fwlog_during=$(cat "$SIM/fw.log" 2>/dev/null)
 kill "$LOOP" 2>/dev/null
 wait "$LOOP" 2>/dev/null
 for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
 sleep 1
-check "fw backoff: a fresh fail marker blocks a rebuild" '' "$(cat "$SIM/fw.log" 2>/dev/null)"
+check "fw backoff: a fresh fail marker blocks a rebuild" '' "$fwlog_during"
 cleanup
 
 # ---- an emptied firewall port list must really be emptied -------------------
@@ -794,6 +841,10 @@ for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/nu
 sleep 1
 check 'fw stale: the first run opened the port' 1 "$(grep -c 'dest_port=21081' "$SIM/fw.log" 2>/dev/null)"
 check 'fw stale: the port list holds it' 1 "$(grep -c '21081' "$SIM/run/fw" 2>/dev/null)"
+# the phase-1 kill already ran teardown, which deletes our rules; count
+# those deletes before truncating the log so the phase-2 assertion below
+# measures "deleted at some point", not "deleted twice"
+fw_dels_before=$(grep -c 'delete firewall.socat_reforged_' "$SIM/fw.log" 2>/dev/null)
 # stop wanting the accept rule; nothing else about the rule changes
 sed -i "s/^socat.simhttp.firewall_accept='1'/socat.simhttp.firewall_accept='0'/" "$SIM/etc/socat"
 : > "$SIM/fw.log"
@@ -806,8 +857,9 @@ for p in $(pgrep -f "$SIM/socat-boot.sh" 2>/dev/null); do kill -9 "$p" 2>/dev/nu
 sleep 1
 check 'fw stale: the port list is emptied' '' "$(cat "$SIM/run/fw" 2>/dev/null)"
 check 'fw stale: the old accept rule is gone' 0 "$(grep -c 'dest_port=21081' "$SIM/fw.log" 2>/dev/null)"
+fw_dels_now=$(grep -c 'delete firewall.socat_reforged_' "$SIM/fw.log" 2>/dev/null)
 check 'fw stale: the engine deletes its own rules' 1 \
-	"$([ "$(grep -c 'delete firewall.socat_reforged_' "$SIM/fw.log" 2>/dev/null)" -ge 1 ] && echo 1 || echo 0)"
+	"$([ $(( ${fw_dels_before:-0} + ${fw_dels_now:-0} )) -ge 1 ] && echo 1 || echo 0)"
 cleanup
 
 rm -rf "$SIM" "$TLS_DIR"

@@ -8,12 +8,15 @@ on:
   release:
     types: [ published ]
 
-permissions:
-  contents: write
-
+# No top-level permissions: the test job runs the suite under sudo and
+# must stay read-only; only the build job may write (and only its
+# release-attach step actually uses the token).
 jobs:
   test:
     name: host-tests
+    permissions:
+      contents: read
+    timeout-minutes: 20
     # Pinned on purpose: the suite runs real `socat`, and its behaviour differs
     # between versions (1.8.0.0 needed an explicit `pf=ip4` on UDP-LISTEN).
     runs-on: ubuntu-24.04
@@ -21,11 +24,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: pkg
+          persist-credentials: false
+
+      - name: Tag must match PKG_VERSION
+        if: github.event_name == 'release'
+        run: |
+          want="V$(sed -n 's/^PKG_VERSION:=//p' pkg/Makefile | tr -d ' ')"
+          got="${{ github.event.release.tag_name }}"
+          if [ "$got" != "$want" ]; then
+            echo "release tag $got does not match PKG_VERSION (expected $want); refusing to build a mislabeled release"
+            exit 1
+          fi
 
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox socat nodejs procps
+          sudo apt-get install -y busybox socat nodejs procps nftables
 
       - name: Run the test suite (view, generator, zones, layout simulator)
         run: |
@@ -42,6 +56,9 @@ jobs:
 
   build:
     needs: test
+    permissions:
+      contents: write
+    timeout-minutes: 90
     name: ${{ matrix.name }}
     # Pinned: OpenWrt 24.10's prereq check wants GNU coreutils; ubuntu-latest
     # moved to Ubuntu 26 and its `install` no longer passes that check.
@@ -88,6 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: pkg
+          persist-credentials: false
 
       - name: Install host tools
         run: |
@@ -107,9 +125,15 @@ jobs:
           else
             DIR="https://downloads.openwrt.org/releases/$VER/targets/$TARGET/"
           fi
-          FILE=$(wget -qO- "$DIR" | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -n1)
+          FILE=$(wget -qO- --timeout=60 --tries=3 "$DIR" | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -n1)
           echo "Using SDK: $DIR$FILE"
-          wget -qO sdk.tar.zst "$DIR$FILE"
+          wget -qO sdk.tar.zst --timeout=60 --tries=3 "$DIR$FILE"
+          # The directory publishes a sha256sums file: verify the tarball
+          # against it before anything from it gets built into a release.
+          wget -qO- --timeout=60 --tries=3 "$DIR/sha256sums" > sha256sums.dl
+          awk -v f="$FILE" '$2 == f || $2 == "*" f' sha256sums.dl > sdk.sha256
+          test -s sdk.sha256 || { echo "no sha256sums entry for $FILE"; exit 1; }
+          sha256sum -c sdk.sha256
           mkdir -p sdk
           tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
 

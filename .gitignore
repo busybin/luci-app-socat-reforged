@@ -14,6 +14,9 @@ dl/
 
 # local packaging scratch (not for the repo)
 /luci-app-socat-reforged-*.tar.gz
+sdk.tar.zst
+/sdk/
+/out/
 
 
 # test scratch (generated at runtime; must never be committed)

@@ -107,9 +107,16 @@ check "a new rule rebuilds" "$((calls + 1))" "$(wc -l < "$NFT_CALLS" | tr -d ' '
 has "the new rule is counted" 'tcp dport { 7000 } counter comment "r4"' "$(cat "$NFT_SCRIPT")"
 
 # the generated ruleset must be something nft would accept
-if command -v nft >/dev/null 2>&1; then
-	if nft -c -f "$NFT_SCRIPT" >/dev/null 2>&1; then
+nft_path=$(command -v nft 2>/dev/null || true)
+if [ -n "$nft_path" ] && [ "$nft_path" != "$WORK/bin/nft" ]; then
+	err=$("$nft_path" -c -f "$NFT_SCRIPT" 2>&1 >/dev/null); rc=$?
+	if [ "$rc" = 0 ]; then
 		begin "nft accepts the generated ruleset"; ok
+	elif printf '%s' "$err" | grep -qi 'operation not permitted\|cache initialization'; then
+		# nft exists but cannot open netlink here (user namespace
+		# without CAP_NET_ADMIN over the netns): an environment
+		# limit, not a ruleset rejection - CI runs this for real
+		echo "  (nft syntax check skipped: $err)"
 	else
 		begin "nft accepts the generated ruleset"; bad "valid ruleset" "$(cat "$NFT_SCRIPT")"
 	fi

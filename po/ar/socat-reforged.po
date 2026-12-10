@@ -228,10 +228,6 @@ msgstr "تعذّر الوصول إلى GitHub"
 msgid "GitHub returned an unexpected answer"
 msgstr "أعاد GitHub ردًّا غير متوقع"
 
-
-msgid "Grant access to Socat Reforged (custom UCI socat forwarding page)"
-msgstr "منح الوصول إلى Socat Reforged (صفحة إعادة التوجيه socat المخصصة عبر UCI)"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1021
 msgid "IPv4 and IPv6"
 msgstr "IPv4 وIPv6"
@@ -580,10 +576,6 @@ msgstr "المفتاح الخاص لـ TLS"
 msgid "Target"
 msgstr "الهدف"
 
-#: htdocs/luci-static/resources/view/network/socat-reforged.js:898
-msgid "Target port"
-msgstr "منفذ الهدف"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:921
 msgid "Test"
 msgstr "اختبار"
@@ -817,10 +809,6 @@ msgstr "فشل"
 #, javascript-format
 msgid "installed: %s"
 msgstr "المثبَّت: %s"
-
-
-msgid "listen_port must be 1-65535"
-msgstr "listen_port يجب أن يكون 1-65535"
 
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:192
 msgid "listen_port must be 1-65535 or a range"
@@ -1538,3 +1526,42 @@ msgstr "تعذر حفظ التغييرات: %s"
 
 msgid "engine is stopped"
 msgstr "المحرك متوقف"
+
+msgid "Could not delete the forward: %s"
+msgstr "تعذّر حذف التحويل: %s"
+
+msgid "Import failed: could not read the file."
+msgstr "فشل الاستيراد: تعذّرت قراءة الملف."
+
+msgid "Import failed: more than 500 rules in one file."
+msgstr "فشل الاستيراد: أكثر من 500 قاعدة في ملف واحد."
+
+msgid "Import failed: the file is larger than 256 KiB."
+msgstr "فشل الاستيراد: الملف أكبر من 256 KiB."
+
+msgid "Installing needs an administrator (root) session; the button is visible to every account that can open this page."
+msgstr "يتطلب التثبيت جلسة مسؤول (root)؛ الزر مرئي لجميع الحسابات التي يمكنها فتح هذه الصفحة."
+
+msgid "Update requires an administrator (root) session."
+msgstr "يتطلب التحديث جلسة مسؤول (root)."
+
+msgid "a multicast target needs mcast_dst_group and mcast_dst_port"
+msgstr "يحتاج هدف البث المتعدد إلى mcast_dst_group و mcast_dst_port"
+
+msgid "a unix target needs an absolute dst_unix_path"
+msgstr "يحتاج هدف unix إلى مسار مطلق dst_unix_path"
+
+msgid "an IPv4 target needs dest_proto tcp4/udp4"
+msgstr "يحتاج هدف IPv4 إلى dest_proto tcp4/udp4"
+
+msgid "an IPv6 target needs dest_proto tcp6/udp6/ssl"
+msgstr "يحتاج هدف IPv6 إلى dest_proto tcp6/udp6/ssl"
+
+msgid "multicast group must be in 224.0.0.0-239.255.255.255"
+msgstr "يجب أن تكون مجموعة البث المتعدد ضمن 224.0.0.0-239.255.255.255"
+
+msgid "proxy server cannot be an IPv6 address"
+msgstr "لا يمكن أن يكون خادم البروكسي عنوان IPv6"
+
+msgid "ssl_cert and ssl_key must be set together"
+msgstr "يجب تعيين ssl_cert و ssl_key معًا"

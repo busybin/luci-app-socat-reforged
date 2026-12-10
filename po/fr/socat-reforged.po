@@ -228,10 +228,6 @@ msgstr "GitHub est injoignable"
 msgid "GitHub returned an unexpected answer"
 msgstr "GitHub a renvoyé une réponse inattendue"
 
-
-msgid "Grant access to Socat Reforged (custom UCI socat forwarding page)"
-msgstr "Autoriser l’accès à Socat Reforged (page de transfert socat UCI personnalisée)"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1021
 msgid "IPv4 and IPv6"
 msgstr "IPv4 et IPv6"
@@ -580,10 +576,6 @@ msgstr "Clé privée TLS"
 msgid "Target"
 msgstr "Cible"
 
-#: htdocs/luci-static/resources/view/network/socat-reforged.js:898
-msgid "Target port"
-msgstr "Port cible"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:921
 msgid "Test"
 msgstr "Tester"
@@ -817,10 +809,6 @@ msgstr "échec"
 #, javascript-format
 msgid "installed: %s"
 msgstr "installé : %s"
-
-
-msgid "listen_port must be 1-65535"
-msgstr "listen_port doit être compris entre 1 et 65535"
 
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:192
 msgid "listen_port must be 1-65535 or a range"
@@ -1538,3 +1526,42 @@ msgstr "Impossible d’enregistrer les modifications : %s"
 
 msgid "engine is stopped"
 msgstr "Le moteur est arrêté"
+
+msgid "Could not delete the forward: %s"
+msgstr "Impossible de supprimer le transfert : %s"
+
+msgid "Import failed: could not read the file."
+msgstr "Échec de l'importation : impossible de lire le fichier."
+
+msgid "Import failed: more than 500 rules in one file."
+msgstr "Échec de l'importation : plus de 500 règles dans un seul fichier."
+
+msgid "Import failed: the file is larger than 256 KiB."
+msgstr "Échec de l'importation : le fichier dépasse 256 Kio."
+
+msgid "Installing needs an administrator (root) session; the button is visible to every account that can open this page."
+msgstr "L'installation requiert une session administrateur (root) ; le bouton est visible par tous les comptes pouvant ouvrir cette page."
+
+msgid "Update requires an administrator (root) session."
+msgstr "La mise à jour requiert une session administrateur (root)."
+
+msgid "a multicast target needs mcast_dst_group and mcast_dst_port"
+msgstr "une cible multicast nécessite mcast_dst_group et mcast_dst_port"
+
+msgid "a unix target needs an absolute dst_unix_path"
+msgstr "une cible unix nécessite un chemin absolu dst_unix_path"
+
+msgid "an IPv4 target needs dest_proto tcp4/udp4"
+msgstr "une cible IPv4 nécessite dest_proto tcp4/udp4"
+
+msgid "an IPv6 target needs dest_proto tcp6/udp6/ssl"
+msgstr "une cible IPv6 nécessite dest_proto tcp6/udp6/ssl"
+
+msgid "multicast group must be in 224.0.0.0-239.255.255.255"
+msgstr "le groupe multicast doit être dans 224.0.0.0-239.255.255.255"
+
+msgid "proxy server cannot be an IPv6 address"
+msgstr "le serveur proxy ne peut pas être une adresse IPv6"
+
+msgid "ssl_cert and ssl_key must be set together"
+msgstr "ssl_cert et ssl_key doivent être définis ensemble"

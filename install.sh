@@ -50,16 +50,23 @@ missing=""
 command -v socat >/dev/null 2>&1 || missing="$missing socat"
 command -v ucode >/dev/null 2>&1 || missing="$missing ucode"
 command -v ubus  >/dev/null 2>&1 || missing="$missing ubus"
+command -v nft   >/dev/null 2>&1 || missing="$missing nftables"
+command -v fw4   >/dev/null 2>&1 || missing="$missing firewall4"
 if command -v ucode >/dev/null 2>&1; then
-  for m in uci fs; do
+  for m in uci fs ubus; do
     ucode -e "import * as x from '$m';" >/dev/null 2>&1 || missing="$missing ucode-mod-$m"
   done
 fi
 if [ -n "$missing" ]; then
   echo "WARNING: missing dependencies:$missing"
-  echo "         the engine needs socat; the LuCI page also needs ubus + ucode"
-  echo "         (ucode-mod-uci, ucode-mod-fs and rpcd-mod-ucode)."
-  echo "         On OpenWrt: opkg install$missing"
+  echo "         the engine needs socat; the firewall sync needs firewall4 + nftables;"
+  echo "         the LuCI page also needs ubus + ucode (ucode-mod-uci, ucode-mod-fs,"
+  echo "         ucode-mod-ubus and rpcd-mod-ucode)."
+  if command -v apk >/dev/null 2>&1; then
+    echo "         On OpenWrt: apk add$missing"
+  else
+    echo "         On OpenWrt: opkg install$missing"
+  fi
 fi
 
 # --- stamp the version the UI shows (what is installed, not what git says) --

@@ -137,5 +137,28 @@ network.wan.device=eth0.2' \
 firewall.@zone[1].name=wan
 firewall.@zone[1].network=wan'
 
+# 13. PPPoE: the kernel device is pppoe-<interface>, which never appears in
+#     UCI device lists; the detector must synthesize it from proto=pppoe
+zcase 'pppoe device synthesized from proto' the wan interface 'wan ' \
+'network.lan=interface
+network.lan.device=br-lan
+network.wan=interface
+network.wan.proto=pppoe
+network.wan.device=eth0' \
+'firewall.@zone[1]=zone
+firewall.@zone[1].name=wan
+firewall.@zone[1].network=wan wan6'
+
+# 14. only sections whose type is zone may claim a name/network/device: a
+#     rule (or any other section) carrying look-alike options must not
+#     register as a zone
+zcase 'non-zone section invents no zone' eth0.2 '' \
+'network.wan=interface
+network.wan.device=eth0.2' \
+'firewall.wan=rule
+firewall.wan.name=fakezone
+firewall.wan.network=wan
+firewall.wan.device=eth0.2'
+
 rm -rf "$WORK"
 summary 'zone detection unit tests'

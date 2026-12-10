@@ -228,10 +228,6 @@ msgstr "GitHub に接続できませんでした"
 msgid "GitHub returned an unexpected answer"
 msgstr "GitHub から想定外の応答が返りました"
 
-
-msgid "Grant access to Socat Reforged (custom UCI socat forwarding page)"
-msgstr "Socat Reforged(独自の UCI socat 転送ページ)へのアクセスを許可"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1021
 msgid "IPv4 and IPv6"
 msgstr "IPv4 と IPv6"
@@ -580,10 +576,6 @@ msgstr "TLS 秘密鍵"
 msgid "Target"
 msgstr "ターゲット"
 
-#: htdocs/luci-static/resources/view/network/socat-reforged.js:898
-msgid "Target port"
-msgstr "ターゲットポート"
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:921
 msgid "Test"
 msgstr "テスト"
@@ -817,10 +809,6 @@ msgstr "失敗"
 #, javascript-format
 msgid "installed: %s"
 msgstr "インストール済み: %s"
-
-
-msgid "listen_port must be 1-65535"
-msgstr "listen_port は 1-65535 である必要があります"
 
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:192
 msgid "listen_port must be 1-65535 or a range"
@@ -1538,3 +1526,42 @@ msgstr "変更を保存できませんでした: %s"
 
 msgid "engine is stopped"
 msgstr "エンジンは停止しています"
+
+msgid "Could not delete the forward: %s"
+msgstr "転送を削除できませんでした: %s"
+
+msgid "Import failed: could not read the file."
+msgstr "インポートに失敗しました: ファイルを読み取れませんでした。"
+
+msgid "Import failed: more than 500 rules in one file."
+msgstr "インポートに失敗しました: 1つのファイルに500件を超えるルールがあります。"
+
+msgid "Import failed: the file is larger than 256 KiB."
+msgstr "インポートに失敗しました: ファイルが256 KiBを超えています。"
+
+msgid "Installing needs an administrator (root) session; the button is visible to every account that can open this page."
+msgstr "インストールには管理者（root）セッションが必要です。このボタンは、このページを開けるすべてのアカウントに表示されます。"
+
+msgid "Update requires an administrator (root) session."
+msgstr "更新には管理者（root）セッションが必要です。"
+
+msgid "a multicast target needs mcast_dst_group and mcast_dst_port"
+msgstr "マルチキャスト宛先には mcast_dst_group と mcast_dst_port が必要です"
+
+msgid "a unix target needs an absolute dst_unix_path"
+msgstr "Unix 宛先には絶対パス dst_unix_path が必要です"
+
+msgid "an IPv4 target needs dest_proto tcp4/udp4"
+msgstr "IPv4 宛先には dest_proto tcp4/udp4 が必要です"
+
+msgid "an IPv6 target needs dest_proto tcp6/udp6/ssl"
+msgstr "IPv6 宛先には dest_proto tcp6/udp6/ssl が必要です"
+
+msgid "multicast group must be in 224.0.0.0-239.255.255.255"
+msgstr "マルチキャスト グループは 224.0.0.0-239.255.255.255 の範囲内である必要があります"
+
+msgid "proxy server cannot be an IPv6 address"
+msgstr "プロキシ サーバーは IPv6 アドレスにはできません"
+
+msgid "ssl_cert and ssl_key must be set together"
+msgstr "ssl_cert と ssl_key は一緒に設定する必要があります"

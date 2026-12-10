@@ -228,9 +228,6 @@ msgstr ""
 msgid "GitHub returned an unexpected answer"
 msgstr ""
 
-msgid "Grant access to Socat Reforged (custom UCI socat forwarding page)"
-msgstr ""
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:1021
 msgid "IPv4 and IPv6"
 msgstr ""
@@ -579,10 +576,6 @@ msgstr ""
 msgid "Target"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/network/socat-reforged.js:898
-msgid "Target port"
-msgstr ""
-
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:921
 msgid "Test"
 msgstr ""
@@ -811,9 +804,6 @@ msgstr ""
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:828
 #, javascript-format
 msgid "installed: %s"
-msgstr ""
-
-msgid "listen_port must be 1-65535"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/network/socat-reforged.js:192
@@ -1522,4 +1512,43 @@ msgid "Could not save changes: %s"
 msgstr ""
 
 msgid "engine is stopped"
+msgstr ""
+
+msgid "Could not delete the forward: %s"
+msgstr ""
+
+msgid "Import failed: could not read the file."
+msgstr ""
+
+msgid "Import failed: more than 500 rules in one file."
+msgstr ""
+
+msgid "Import failed: the file is larger than 256 KiB."
+msgstr ""
+
+msgid "Installing needs an administrator (root) session; the button is visible to every account that can open this page."
+msgstr ""
+
+msgid "Update requires an administrator (root) session."
+msgstr ""
+
+msgid "a multicast target needs mcast_dst_group and mcast_dst_port"
+msgstr ""
+
+msgid "a unix target needs an absolute dst_unix_path"
+msgstr ""
+
+msgid "an IPv4 target needs dest_proto tcp4/udp4"
+msgstr ""
+
+msgid "an IPv6 target needs dest_proto tcp6/udp6/ssl"
+msgstr ""
+
+msgid "multicast group must be in 224.0.0.0-239.255.255.255"
+msgstr ""
+
+msgid "proxy server cannot be an IPv6 address"
+msgstr ""
+
+msgid "ssl_cert and ssl_key must be set together"
 msgstr ""

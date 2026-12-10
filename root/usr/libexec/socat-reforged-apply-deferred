@@ -39,4 +39,14 @@ for rel in $FILES; do
 	done
 done
 
+# Leave a marker the engine retries from on its next start instead of
+# staying silently pending until the next upgrade.  ($ROOT is empty in
+# production; tests pass a scratch root.)
+marker="${ROOT:-}/var/run/socat-reforged/apply-pending"
+if [ "$failed" -ne 0 ]; then
+	mkdir -p "${marker%/*}" 2>/dev/null && : > "$marker" 2>/dev/null
+else
+	rm -f "$marker" 2>/dev/null
+fi
+
 [ "$failed" -eq 0 ]

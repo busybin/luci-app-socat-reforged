@@ -55,13 +55,37 @@ fw == 0 {
 		if (index(" " v " ", " " dev " ") > 0)
 			cands[sec_of($0)] = 1     # ... is the logical interface name
 	}
+	# netifd names a PPPoE interface's kernel device "pppoe-<section>",
+	# a string that appears nowhere in UCI (the section carries the
+	# physical device, e.g. eth1).  Without this synthesis the route
+	# lookup can never match and the WAN zone is never found, so no
+	# firewall rule is ever written on a stock PPPoE setup.
+	if ($0 ~ /^network\.[^.]+\.[a-zA-Z0-9_]+=/ && opt_of($0) == "proto" \
+	    && val($0) == "pppoe" && dev == "pppoe-" sec_of($0))
+		cands[sec_of($0)] = 1
 	next
 }
 
 {
+	# Register real zone sections first ("firewall.<sec>=zone").  Only
+	# those may contribute a name/device list below: an arbitrary
+	# section carrying .name/.network options (say, a rule a user
+	# happen to name like a zone) must not be mistaken for a zone and
+	# have its "name" written into a rule's src by the caller.
+	if ($0 ~ /^firewall\.[^.]+=[^=]*$/) {
+		if (val($0) == "zone") {
+			s = $0
+			sub(/^firewall\./, "", s)
+			sub(/=.*$/, "", s)
+			iszone[s] = 1
+		}
+		next
+	}
 	if ($0 !~ /^firewall\.[^.]+\.[a-zA-Z0-9_]+=/)
 		next
 	s = sec_of($0)
+	if (!(s in iszone))
+		next
 	o = opt_of($0)
 	if (o == "name")
 		zname[s] = val($0)

@@ -264,7 +264,7 @@ add_ok 139 tcp 'src_allow' '10.0.0.0/8,'
 # the unix rule needs its paths, the ssl rule its files, or it is refused for a
 # reason that has nothing to do with the value under test
 printf 'socat.funix=config\nsocat.funix.enable=1\nsocat.funix.proto=unix\n' >> "$WORK/in.show"
-printf "socat.funix.unix_path='/var/run/ok.sock'\n" >> "$WORK/in.show"
+printf "socat.funix.unix_path='/var/run/funix-ok.sock'\n" >> "$WORK/in.show"
 printf 'socat.funix.dest_proto=tcp4\nsocat.funix.dest_ip=10.0.0.9\nsocat.funix.dest_port=80\n' >> "$WORK/in.show"
 printf 'socat.fssl=config\nsocat.fssl.enable=1\nsocat.fssl.proto=ssl\nsocat.fssl.listen_port=8443\n' >> "$WORK/in.show"
 printf "socat.fssl.ssl_cert='/etc/ssl/c.pem'\n" >> "$WORK/in.show"
@@ -318,7 +318,7 @@ check 'a clean ssl rule survives the fuzz' 1 "$(awk -F'\t' '$1=="fssl"{n++} END{
 # Asserting only "no listener leaked" is not enough: an IPv6-only multicast rule
 # emits nothing either way, so removing its guard passed the first version of
 # this check.  The warning is the reason, so it is asserted too.
-has 'a v6 literal on a v4 target is refused with a reason' 'f72:an IPv6 target needs dest_proto tcp6/udp6/tls, skip' "$(warns)"
+has 'a v6 literal on a v4 target is refused with a reason' 'f72:an IPv6 target needs dest_proto tcp6/udp6/ssl, skip' "$(warns)"
 has 'a v4 literal on a v6 target is refused with a reason' 'f87:an IPv4 target needs dest_proto tcp4/udp4, skip' "$(warns)"
 has 'a v6 proxy server is refused with a reason' 'f83:proxy_server cannot be an IPv6 address, skip' "$(warns)"
 has 'an IPv6-only multicast rule is refused with a reason' 'f85:multicast cannot listen on IPv6, rule skipped' "$(warns)"
