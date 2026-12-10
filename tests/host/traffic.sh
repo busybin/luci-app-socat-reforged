@@ -125,7 +125,7 @@ else
 fi
 
 # scratch files are git-ignored, but keep them free of machine paths too
-check "generated env has no absolute repo path" 0 "$(grep -c 'github-repos' "$WORK/env.sh" || true)"
+check "generated env has no absolute repo path" 0 "$(grep -cE '/root/|/home/' "$WORK/env.sh" || true)"
 check "generated call log has no machine path" 0 "$(grep -c '/root/' "$WORK/nft.calls" || true)"
 
 rm -rf "$WORK"

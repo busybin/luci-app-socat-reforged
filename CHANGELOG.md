@@ -273,8 +273,8 @@ and all invisible to any code test:
 
 * **The engine, the procd init script and the ctl helper need the executable
   bit.**  `luci.mk` installs `root/` with `cp -pR`, so the mode a file is
-  committed with is the mode it gets in the package; the three are `0755` now
-  (`deploy.sh` too).  Without it procd cannot start the service,
+  committed with is the mode it gets in the package; the three are `0755` now.
+  Without it procd cannot start the service,
   `/etc/socat-boot.sh` cannot be run and the LuCI Start/Stop/Restart buttons
   fail with "permission denied" — which a hand-run `install.sh` hides, because
   it `chmod 755`s what it copies.

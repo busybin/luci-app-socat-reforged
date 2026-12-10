@@ -18,6 +18,7 @@ sdk.tar.zst
 /sdk/
 /out/
 
+# local-only workspace (never committed)
 
 # test scratch (generated at runtime; must never be committed)
 .work-*/
